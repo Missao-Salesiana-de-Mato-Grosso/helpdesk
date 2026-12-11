@@ -1,5 +1,9 @@
 import { FORWARD_MAX_RECIPIENTS } from '@helpdesk/shared';
 
+/** #82: por padrão o encaminhamento leva o histórico público (com anexos e texto citado). */
+export const publicMessageIds = (messages: readonly { id: string; kind: string }[]): string[] =>
+  messages.filter((m) => m.kind === 'public').map((m) => m.id);
+
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**

@@ -1,6 +1,6 @@
 # Spec T41 — Encaminhar chamado para e-mail externo
 
-> Status: implementada (11/12/2026) · Tarefas: T41 (#78, #80) · Depende de: T14 (outbox), T21 (e-mail de entrada), T32 (imagens no texto) · Revisada em: 11/12/2026
+> Status: implementada (11/12/2026) · Tarefas: T41 (#78, #80, #82) · Depende de: T14 (outbox), T21 (e-mail de entrada), T32 (imagens no texto) · Revisada em: 11/12/2026
 
 ## 1. Objetivo
 
@@ -34,7 +34,7 @@ Discovery e decisões (Q1 a Q8): `msmt-workspace/docs/discovery/helpdesk-encamin
   - o e-mail da própria caixa (`MAIL_FROM`) e os e-mails de entrada dos grupos (`groups.inbound_email`), para não criar loop;
   - o e-mail do **solicitante** do chamado (para ele, o caminho é a resposta pública);
   - o e-mail de um usuário **inativo**: a resposta dele seria descartada na entrada (T21 RN-09).
-- **RN-03** — O agente escreve um **texto** (obrigatório, mesmo editor e sanitização das mensagens, com imagens no texto da T32) e escolhe **mensagens do chamado** para irem junto (zero ou mais; precisam ser do próprio chamado, senão 422). Pode anexar **arquivos novos**, com as regras de anexo de sempre.
+- **RN-03** — O agente escreve um **texto** (obrigatório, mesmo editor e sanitização das mensagens, com imagens no texto da T32) e escolhe **mensagens do chamado** para irem junto (zero ou mais; precisam ser do próprio chamado, senão 422). Por padrão vêm marcadas **todas as mensagens públicas**; notas internas só se o agente marcar (#82). Pode anexar **arquivos novos**, com as regras de anexo de sempre.
 - **RN-04** — Vão no e-mail: os arquivos novos, os anexos das mensagens escolhidas e as imagens no texto delas. Se a soma passar de `NOTIFICATIONS_MAX_ATTACHMENT_BYTES`, o encaminhamento é **recusado** (422 `VALIDATION_ERROR`: "Os anexos somam X MB; o limite do e-mail é Y MB.") e nada é gravado (Q8). Diferente das notificações comuns, aqui o e-mail nunca sai só com os nomes.
 - **RN-05** — O encaminhamento é gravado, na mesma transação, como:
   - **nota interna** do agente (`kind = internal`, `via = portal`) com o texto e os arquivos novos, e com os destinatários em `ticket_messages.forward_to`;
@@ -42,13 +42,13 @@ Discovery e decisões (Q1 a Q8): `msmt-workspace/docs/discovery/helpdesk-encamin
   - **uma linha na outbox por destinatário**, template `forward` (RN-07).
 - **RN-06** — Encaminhar **não** muda status, responsável, `first_response_at` nem SLA, e **não** avisa o solicitante (Q2) nem o grupo.
 
-- **RN-19** (#80, 11/12/2026) — A aba **Nota interna** tem o campo opcional "Enviar também para (e-mails externos)", com as mesmas regras de destinatário (RN-02). Vazio: nota comum (`POST /tickets/:id/messages`). Preenchido: o botão vira "Salvar nota e enviar" e a nota é gravada como encaminhamento (`POST /tickets/:id/forward`, com o texto, os anexos e as imagens da nota, sem mensagens anteriores). A janela "Encaminhar" continua para quem quer incluir mensagens do chamado.
+- **RN-19** (#80, 11/12/2026) — A aba **Nota interna** tem o campo opcional "Enviar também para (e-mails externos)", com as mesmas regras de destinatário (RN-02). Vazio: nota comum (`POST /tickets/:id/messages`). Preenchido: o botão vira "Salvar nota e enviar" e a nota é gravada como encaminhamento (`POST /tickets/:id/forward`, com o texto, os anexos e as imagens da nota, mais todas as mensagens públicas do chamado, com anexos e texto citado — #82). A janela "Encaminhar" continua para quem quer escolher as mensagens (desmarcar ou incluir notas internas).
 
 **E-mail de encaminhamento**
 
 - **RN-07** — Template `forward`:
   - assunto `[#<número>] <assunto do chamado>`, sem prefixo;
-  - corpo: o texto do agente, a assinatura dele (T31/T33, congelada como no `reply`), e depois cada mensagem escolhida, em ordem cronológica, com o cabeçalho "Em <data>, <autor> escreveu:" e o corpo (sem o `quotedHtml`);
+  - corpo: o texto do agente, a assinatura dele (T31/T33, congelada como no `reply`), e depois cada mensagem escolhida, em ordem cronológica, com o cabeçalho "Em <data>, <autor> escreveu:", o corpo e, logo abaixo, o texto citado (`quotedHtml`) do e-mail, se houver (#82: a demanda costuma estar nele);
   - rodapé: "Responda a este e-mail para falar com a equipe de suporte. Mantenha o [#<número>] no assunto.";
   - **sem link do portal**, sem link de avaliação (T40) e **sem `Auto-Submitted`**: é uma pessoa escrevendo e esperamos resposta.
 - **RN-08** — O destinatário não precisa ser usuário. O encaminhamento **não** cria usuário: ele nasce quando o externo responder (T21, regra atual; Q6).

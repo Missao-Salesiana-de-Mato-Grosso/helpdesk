@@ -174,6 +174,7 @@ export interface ForwardSources {
   messages: {
     id: string;
     bodyHtml: string;
+    quotedHtml: string | null;
     createdAt: Date;
     authorName: string;
     attachments: {
@@ -515,6 +516,7 @@ export class TicketsRepository {
             select: {
               id: true,
               bodyHtml: true,
+              quotedHtml: true,
               createdAt: true,
               author: { select: { name: true } },
               attachments: {

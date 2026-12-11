@@ -15,7 +15,7 @@ import { useInlineImages, withInlineImages } from '../attachments/inline-images.
 import { CannedResponsePicker } from '../canned-responses/CannedResponsePicker.tsx';
 import { STATUS_LABEL } from '../tickets/format.ts';
 import { useForwardTicket, useReply } from '../tickets/queries.ts';
-import { checkRecipients } from './recipients.ts';
+import { checkRecipients, publicMessageIds } from './recipients.ts';
 
 const SEND_AND: readonly TicketStatus[] = ['pending', 'resolved'];
 
@@ -82,7 +82,16 @@ export function AgentComposer({ ticket, onError, onCompanyRequired }: AgentCompo
     if (recipients) {
       forward.mutate(
         {
-          data: withInlineImages({ to: recipients.to, bodyHtml, version: ticket.version }, upload),
+          // #82: o histórico público vai junto, com anexos e texto citado.
+          data: withInlineImages(
+            {
+              to: recipients.to,
+              bodyHtml,
+              messageIds: publicMessageIds(ticket.messages),
+              version: ticket.version,
+            },
+            upload,
+          ),
           files: noteFiles,
           inline: upload.inline,
         },
@@ -193,7 +202,7 @@ export function AgentComposer({ ticket, onError, onCompanyRequired }: AgentCompo
           <AttachmentPicker files={noteFiles} onChange={setNoteFiles} disabled={sending} />
           <TagsInput
             label="Enviar também para (e-mails externos)"
-            description={`Opcional, até ${FORWARD_MAX_RECIPIENTS}. A nota sai por e-mail e a resposta volta para este chamado como nota interna.`}
+            description={`Opcional, até ${FORWARD_MAX_RECIPIENTS}. A nota sai por e-mail com o histórico do chamado e os anexos; a resposta volta para cá como nota interna.`}
             placeholder="fornecedor@empresa.com.br"
             value={noteTo}
             onChange={setNoteTo}

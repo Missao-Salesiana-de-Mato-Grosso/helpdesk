@@ -6,7 +6,7 @@ import { AttachmentPicker } from '../attachments/AttachmentPicker.tsx';
 import { useInlineImages, withInlineImages } from '../attachments/inline-images.ts';
 import { formatDateTime } from '../tickets/format.ts';
 import { useForwardTicket } from '../tickets/queries.ts';
-import { checkRecipients } from './recipients.ts';
+import { checkRecipients, publicMessageIds } from './recipients.ts';
 
 /** Primeiras palavras do corpo, para reconhecer a mensagem na lista. */
 function preview(message: TicketMessage): string {
@@ -30,14 +30,15 @@ export function ForwardModal({ ticket, opened, onClose }: ForwardModalProps) {
   const images = useInlineImages();
   const [to, setTo] = useState<string[]>([]);
   const [bodyHtml, setBodyHtml] = useState('');
-  const [messageIds, setMessageIds] = useState<string[]>([]);
+  // #82: as mensagens públicas já vêm marcadas; o modal é montado de novo a cada abertura.
+  const [messageIds, setMessageIds] = useState<string[]>(() => publicMessageIds(ticket.messages));
   const [files, setFiles] = useState<File[]>([]);
   const [errors, setErrors] = useState<{ to?: string; body?: string; api?: string }>({});
 
   const reset = () => {
     setTo([]);
     setBodyHtml('');
-    setMessageIds([]);
+    setMessageIds(publicMessageIds(ticket.messages));
     setFiles([]);
     setErrors({});
     images.clear();

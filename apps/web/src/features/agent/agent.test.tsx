@@ -379,7 +379,8 @@ describe('Agente — filas e detalhe (T12)', () => {
         'Fornecedor@Empresa.com.br,',
       );
       await userEvent.type(within(dialog).getByLabelText('Mensagem'), 'Podem orçar?');
-      await userEvent.click(within(dialog).getByRole('checkbox', { name: /Maria Silva/ }));
+      // #82: a mensagem pública já vem marcada.
+      expect(within(dialog).getByRole('checkbox', { name: /Maria Silva/ })).toBeChecked();
       await userEvent.click(within(dialog).getByRole('button', { name: 'Encaminhar' }));
 
       await waitFor(() =>
@@ -441,6 +442,7 @@ describe('Agente — filas e detalhe (T12)', () => {
         expect(body).toEqual({
           to: ['fornecedor@empresa.com.br'],
           bodyHtml: 'Podem orçar?',
+          messageIds: ['m1'],
           version: 1,
         }),
       );
@@ -460,6 +462,26 @@ describe('Agente — filas e detalhe (T12)', () => {
       expect(await screen.findByText('E-mail inválido: nao-e-email')).toBeInTheDocument();
       expect(callsTo(fetchMock, `POST /api/tickets/${TICKET_ID}/forward`)).toHaveLength(0);
       expect(callsTo(fetchMock, `POST /api/tickets/${TICKET_ID}/messages`)).toHaveLength(0);
+    });
+
+    it('#82 notas internas não vêm marcadas na janela; públicas sim', async () => {
+      openTicket(
+        detail({
+          messages: [
+            message(),
+            message({
+              id: 'n1',
+              kind: 'internal',
+              author: { id: 'a1', name: 'João Agente', isAgent: true },
+              bodyHtml: '<p>Combinar com o RH</p>',
+            }),
+          ],
+        }),
+      );
+      await userEvent.click(await screen.findByRole('button', { name: 'Encaminhar' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Encaminhar chamado' });
+      expect(within(dialog).getByRole('checkbox', { name: /Maria Silva/ })).toBeChecked();
+      expect(within(dialog).getByRole('checkbox', { name: /Combinar com o RH/ })).not.toBeChecked();
     });
 
     it('chamado fechado não mostra o botão', async () => {

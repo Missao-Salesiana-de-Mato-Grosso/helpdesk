@@ -706,6 +706,7 @@ export class TicketsService {
             authorName: m.authorName,
             createdAt: m.createdAt,
             bodyHtml: m.bodyHtml,
+            quotedHtml: m.quotedHtml,
           })),
         });
         return [

@@ -87,6 +87,8 @@ export interface ForwardedMessage {
   authorName: string;
   createdAt: Date;
   bodyHtml: string;
+  /** #82: o texto citado do e-mail (a demanda costuma estar nele). */
+  quotedHtml: string | null;
 }
 
 export interface OutboxResult {
@@ -225,6 +227,7 @@ export class NotificationService {
         ? event.forwardedMessages.map((m) => ({
             header: `Em ${this.forwardDate.format(m.createdAt)}, ${m.authorName} escreveu:`,
             bodyHtml: m.bodyHtml,
+            quotedHtml: m.quotedHtml,
           }))
         : null;
 
@@ -584,9 +587,10 @@ export class NotificationService {
   }> {
     // T41 RN-04: as imagens das mensagens citadas no encaminhamento também são embutidas.
     const referenced = new Set(
-      [payload.bodyHtml ?? '', ...(payload.forwardedMessages ?? []).map((m) => m.bodyHtml)].flatMap(
-        (html) => referencedImageIds(html),
-      ),
+      [
+        payload.bodyHtml ?? '',
+        ...(payload.forwardedMessages ?? []).flatMap((m) => [m.bodyHtml, m.quotedHtml ?? '']),
+      ].flatMap((html) => referencedImageIds(html)),
     );
     const inline = payload.attachments.filter(
       (a) => a.inline === true && a.id !== undefined && referenced.has(a.id),
