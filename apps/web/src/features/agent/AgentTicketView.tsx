@@ -1,10 +1,11 @@
-import { Alert, Grid, Stack, Tabs } from '@mantine/core';
+import { Alert, Button, Grid, Group, Stack, Tabs } from '@mantine/core';
 import { ApiErrorCode, type MeResponse, type TicketDetail } from '@helpdesk/shared';
 import { useRef, useState } from 'react';
 import { ApiRequestError } from '../../api/client.ts';
 import { Conversation, TicketHeader } from '../tickets/Conversation.tsx';
 import { useUpdateTicket } from '../tickets/queries.ts';
 import { AgentComposer } from './AgentComposer.tsx';
+import { ForwardModal } from './ForwardModal.tsx';
 import { TicketHistory } from './TicketHistory.tsx';
 import { TicketSidePanel, type TicketChanges } from './TicketSidePanel.tsx';
 
@@ -19,6 +20,7 @@ export function AgentTicketView({ ticket, me }: { ticket: TicketDetail; me: MeRe
   const [companyError, setCompanyError] = useState<string>();
   const [conflict, setConflict] = useState(false);
   const [writeError, setWriteError] = useState<string>();
+  const [forwarding, setForwarding] = useState(false);
 
   const requireCompany = () => {
     setCompanyError(COMPANY_REQUIRED_MESSAGE);
@@ -46,7 +48,15 @@ export function AgentTicketView({ ticket, me }: { ticket: TicketDetail; me: MeRe
     <Grid gap="lg">
       <Grid.Col span={{ base: 12, md: 8 }}>
         <Stack>
-          <TicketHeader ticket={ticket} />
+          <Group justify="space-between" align="flex-start" wrap="nowrap">
+            <TicketHeader ticket={ticket} />
+            {ticket.status !== 'closed' && (
+              <Button variant="default" onClick={() => setForwarding(true)}>
+                Encaminhar
+              </Button>
+            )}
+          </Group>
+          <ForwardModal ticket={ticket} opened={forwarding} onClose={() => setForwarding(false)} />
           {conflict && (
             <Alert
               color="orange"

@@ -309,3 +309,79 @@ describe('pedido de avaliação (T40)', () => {
     expect(noDays.text).not.toContain('O link vale');
   });
 });
+
+const forwardPayload = (overrides: Partial<NotificationPayload> = {}) =>
+  payload({
+    recipientName: '',
+    portalUrl: null,
+    bodyHtml: '<p>Podem verificar o orçamento?</p>',
+    signatureHtml: '<p>Ana — TI</p>',
+    forwardedMessages: [
+      { header: 'Em 10/12/2026 09:00, Maria escreveu:', bodyHtml: '<p>A impressora parou.</p>' },
+      {
+        header: 'Em 10/12/2026 10:00, Ana escreveu:',
+        bodyHtml: '<p>Veja a foto <img data-attachment-id="img1" alt="foto"></p>',
+      },
+    ],
+    attachments: [
+      {
+        id: 'img1',
+        inline: true,
+        filename: 'foto.png',
+        storageKey: 'k',
+        mimeType: 'image/png',
+        sizeBytes: 1,
+      },
+    ],
+    ...overrides,
+  });
+
+describe('templates do encaminhamento (T41)', () => {
+  it('CT-07 forward: assunto [#n], texto, assinatura, mensagens em ordem e rodapé; sem portal', () => {
+    const mail = renderNotification(
+      'forward',
+      forwardPayload(),
+      true,
+      new Map([['img1', 'img1@test']]),
+    );
+    expect(mail.subject).toBe('[#1001] Impressora <script>alert(1)</script>');
+    expect(mail.text).toMatch(/^Olá\.\n/);
+    const order = [
+      'Podem verificar o orçamento?',
+      'Ana — TI',
+      'Em 10/12/2026 09:00, Maria escreveu:',
+      'A impressora parou.',
+      'Em 10/12/2026 10:00, Ana escreveu:',
+      'Mantenha o [#1001] no assunto.',
+    ].map((part) => mail.text.indexOf(part));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect(order).toEqual(order.toSorted((a, b) => a - b));
+    expect(mail.html).toContain('src="cid:img1@test"');
+    expect(mail.text).not.toContain('portal');
+    expect(mail.text).not.toContain('Responda este e-mail para continuar o atendimento.');
+  });
+
+  it('CT-07 forward com nome do destinatário cumprimenta pelo nome', () => {
+    expect(
+      renderNotification('forward', forwardPayload({ recipientName: 'João' }), true).text,
+    ).toMatch(/^Olá, João\./);
+  });
+
+  it('RN-15 forward_reply avisa que é nota interna e não leva assinatura nem mensagens citadas', () => {
+    const mail = renderNotification(
+      'forward_reply',
+      payload({
+        authorName: 'Fornecedor',
+        signatureHtml: '<p>assinatura</p>',
+        forwardedMessages: [{ header: 'Em x', bodyHtml: '<p>citada</p>' }],
+      }),
+      true,
+    );
+    expect(mail.text).toContain('Fornecedor respondeu ao encaminhamento do chamado #1001');
+    expect(mail.text).toContain('o solicitante não vê');
+    expect(mail.text).toContain('use "Encaminhar" no chamado');
+    expect(mail.text).not.toContain('assinatura');
+    expect(mail.text).not.toContain('citada');
+    expect(mail.text).toContain('Ou acompanhe pelo portal');
+  });
+});

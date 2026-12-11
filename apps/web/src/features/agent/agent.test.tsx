@@ -7,7 +7,16 @@ import type { HtmlEditorProps } from '../../components/HtmlEditor.tsx';
 import { AppRoutes } from '../../routes.tsx';
 import { callsTo, formBody, jsonBody, stubApi, type Handler } from '../../test/api.ts';
 import { fakeAuth, jsonResponse, renderWithProviders } from '../../test/render.tsx';
-import { CATEGORY, COMPANY, TICKET_ID, detail, me, page, summary } from '../../test/tickets.ts';
+import {
+  CATEGORY,
+  COMPANY,
+  TICKET_ID,
+  detail,
+  me,
+  message,
+  page,
+  summary,
+} from '../../test/tickets.ts';
 
 vi.mock('react-oidc-context', () => ({ useAuth: vi.fn() }));
 
@@ -343,6 +352,104 @@ describe('Agente — filas e detalhe (T12)', () => {
       await waitFor(() =>
         expect(callsTo(fetchMock, `GET /api/tickets/${TICKET_ID}`).length).toBe(loads + 1),
       );
+    });
+  });
+
+  describe('encaminhar (T41)', () => {
+    it('CT-18 modal envia destinatários, texto e mensagens escolhidas; a nota aparece', async () => {
+      let body: unknown;
+      const forwardedNote = message({
+        id: 'm2',
+        kind: 'internal',
+        author: { id: 'a1', name: 'João Agente', isAgent: true },
+        bodyHtml: '<p>Podem orçar?</p>',
+        forwardTo: ['fornecedor@empresa.com.br'],
+        forwardReply: false,
+      });
+      openTicket(detail(), {
+        [`POST /api/tickets/${TICKET_ID}/forward`]: (init) => {
+          body = jsonBody(init);
+          return jsonResponse(201, detail({ messages: [message(), forwardedNote] }));
+        },
+      });
+      await userEvent.click(await screen.findByRole('button', { name: 'Encaminhar' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Encaminhar chamado' });
+      await userEvent.type(
+        within(dialog).getByPlaceholderText('fornecedor@empresa.com.br'),
+        'Fornecedor@Empresa.com.br,',
+      );
+      await userEvent.type(within(dialog).getByLabelText('Mensagem'), 'Podem orçar?');
+      await userEvent.click(within(dialog).getByRole('checkbox', { name: /Maria Silva/ }));
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Encaminhar' }));
+
+      await waitFor(() =>
+        expect(body).toEqual({
+          to: ['fornecedor@empresa.com.br'],
+          bodyHtml: 'Podem orçar?',
+          messageIds: ['m1'],
+          version: 1,
+        }),
+      );
+      expect(
+        await screen.findByText('Encaminhado para fornecedor@empresa.com.br'),
+      ).toBeInTheDocument();
+    });
+
+    it('CT-18 sem destinatário nem texto não envia; erro da API aparece no modal', async () => {
+      const fetchMock = openTicket(detail(), {
+        [`POST /api/tickets/${TICKET_ID}/forward`]: () =>
+          jsonResponse(422, {
+            statusCode: 422,
+            code: 'VALIDATION_ERROR',
+            message: 'maria@x.com é o solicitante: responda pelo chamado.',
+          }),
+      });
+      await userEvent.click(await screen.findByRole('button', { name: 'Encaminhar' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Encaminhar chamado' });
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Encaminhar' }));
+      expect(within(dialog).getByText('Informe ao menos um e-mail')).toBeInTheDocument();
+      expect(within(dialog).getByText('Escreva a mensagem')).toBeInTheDocument();
+      expect(callsTo(fetchMock, `POST /api/tickets/${TICKET_ID}/forward`)).toHaveLength(0);
+
+      await userEvent.type(
+        within(dialog).getByPlaceholderText('fornecedor@empresa.com.br'),
+        'maria@x.com,',
+      );
+      // O rótulo do editor (mock) inclui o erro mostrado na tentativa anterior.
+      await userEvent.type(within(dialog).getByLabelText(/^MensagemEscreva a mensagem$/), 'oi');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Encaminhar' }));
+      expect(
+        await within(dialog).findByText('maria@x.com é o solicitante: responda pelo chamado.'),
+      ).toBeInTheDocument();
+    });
+
+    it('chamado fechado não mostra o botão', async () => {
+      openTicket(detail({ status: 'closed' }));
+      await screen.findByRole('heading', { name: /#1001/ });
+      expect(screen.queryByRole('button', { name: 'Encaminhar' })).not.toBeInTheDocument();
+    });
+
+    it('CT-19 resposta de encaminhamento aparece como nota interna marcada', async () => {
+      openTicket(
+        detail({
+          messages: [
+            message(),
+            message({
+              id: 'm3',
+              kind: 'internal',
+              via: 'email',
+              author: { id: 'x1', name: 'Fornecedor', isAgent: false },
+              bodyHtml: '<p>Orçamento em anexo.</p>',
+              forwardTo: [],
+              forwardReply: true,
+            }),
+          ],
+        }),
+      );
+      const badge = await screen.findByText('Resposta de encaminhamento');
+      const card = badge.closest<HTMLElement>('.mantine-Paper-root');
+      expect(card).not.toBeNull();
+      expect(within(card!).getByText('Nota interna')).toBeInTheDocument();
     });
   });
 });

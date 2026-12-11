@@ -305,6 +305,37 @@ const MATRIX: RouteCase[] = [
     },
   },
   {
+    // T41 CT-17: encaminhar é só de agente+.
+    method: 'post',
+    path: (ref) => `/api/tickets/${ref.ticketId}/forward`,
+    label: '/api/tickets/:id/forward (grupo do agente)',
+    template: '/api/tickets/:id/forward',
+    body: () => ({ to: ['fornecedor@externo.com.br'], bodyHtml: '<p>oi</p>' }),
+    expected: {
+      anonimo: 401,
+      solicitante: 403,
+      agente: 201,
+      supervisor: 201,
+      admin: 201,
+      pendente: 403,
+    },
+  },
+  {
+    method: 'post',
+    path: (ref) => `/api/tickets/${ref.foreignTicketId}/forward`,
+    label: '/api/tickets/:id/forward (fora do escopo)',
+    template: '/api/tickets/:id/forward',
+    body: () => ({ to: ['fornecedor@externo.com.br'], bodyHtml: '<p>oi</p>' }),
+    expected: {
+      anonimo: 401,
+      solicitante: 403,
+      agente: 404,
+      supervisor: 201,
+      admin: 201,
+      pendente: 403,
+    },
+  },
+  {
     method: 'post',
     path: (ref) => `/api/tickets/${ref.foreignTicketId}/messages`,
     label: '/api/tickets/:id/messages (fora do escopo)',

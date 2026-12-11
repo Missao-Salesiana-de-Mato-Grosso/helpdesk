@@ -39,6 +39,14 @@ describe('eventText', () => {
     [event('message_added', { kind: 'internal' }), 'adicionou uma nota interna'],
     [event('message_added', { kind: 'public' }), 'respondeu'],
     [
+      event('forwarded', { to: ['a@x.com', 'b@y.com'], messageId: 'm1' }),
+      'encaminhou para a@x.com, b@y.com',
+    ],
+    [
+      event('status_changed', { from: 'pending', to: 'open', reason: 'forward_reply' }),
+      'reabriu o chamado ao responder ao encaminhamento',
+    ],
+    [
       event('imported', { source: 'freshdesk', freshdeskId: 18277 }),
       'importou do Freshdesk (chamado #18277 de lá)',
     ],

@@ -14,6 +14,9 @@ export const NOTIFICATION_TEMPLATES = [
   // T22 (RN-16 a RN-18): avisos sem ticket, da liberação de acesso.
   'access_request_created',
   'access_granted',
+  // T41: encaminhamento a um e-mail externo e o aviso da resposta dele.
+  'forward',
+  'forward_reply',
 ] as const;
 
 export type NotificationTemplate = (typeof NOTIFICATION_TEMPLATES)[number];
@@ -28,6 +31,9 @@ export const AUTO_SUBMITTED: Record<NotificationTemplate, boolean> = {
   ticket_assigned: true,
   access_request_created: true,
   access_granted: true,
+  // T41 RN-07: o encaminhamento é uma pessoa escrevendo, e esperamos resposta.
+  forward: false,
+  forward_reply: true,
 };
 
 /** Texto entre o `[#n]` e o assunto do ticket (T36 RN-13). */
@@ -97,6 +103,11 @@ export const notificationPayload = z.object({
    */
   csatUrl: z.string().nullable().optional(),
   csatDays: z.number().optional(),
+  /**
+   * T41 RN-07: mensagens do chamado escolhidas para o `forward`, em ordem, com o cabeçalho
+   * ("Em <data>, <autor> escreveu:") já montado no enqueue. Ausente nos outros templates.
+   */
+  forwardedMessages: z.array(z.object({ header: z.string(), bodyHtml: z.string() })).optional(),
 });
 
 export type NotificationPayload = z.infer<typeof notificationPayload>;
@@ -155,6 +166,23 @@ type Block =
 const text = (value: string): Block => ({ kind: 'text', value });
 
 const REPLY_LINE = 'Responda este e-mail para continuar o atendimento.';
+
+/** T41 RN-07: rodapé do encaminhamento. */
+const forwardLine = (n: number | null) =>
+  `Responda a este e-mail para falar com a equipe de suporte. Mantenha o [#${n}] no assunto.`;
+
+/** T41 RN-15: responder ao aviso por e-mail não chega ao externo; o caminho é o portal. */
+const FORWARD_REPLY_LINE =
+  'Para responder a essa pessoa, use "Encaminhar" no chamado. Responder a este e-mail grava só uma nota interna.';
+
+/** Templates da conversa de encaminhamento: thread e refs separados do solicitante (T41 RN-09). */
+export const FORWARD_TEMPLATES: ReadonlySet<NotificationTemplate> = new Set([
+  'forward',
+  'forward_reply',
+]);
+
+/** T41 RN-07: o encaminhamento tem as mesmas regras de assinatura da resposta do agente. */
+const SIGNED: ReadonlySet<NotificationTemplate> = new Set(['reply', 'forward']);
 
 /** T32: `<img data-attachment-id>` do corpo sanitizado (o atributo só sai do servidor). */
 const INLINE_IMAGE = /<img\b[^>]*\sdata-attachment-id="([^"]+)"[^>]*>/gi;
@@ -224,8 +252,8 @@ export function renderNotification(
   if (payload.bodyHtml) {
     const body = withInlineImages(payload.bodyHtml, payload.attachments, inlineCids);
     imagesMissing = body.missing;
-    // T31 RN-08: só a resposta do agente leva assinatura.
-    const signature = template === 'reply' ? (payload.signatureHtml ?? null) : null;
+    // T31 RN-08: só a resposta do agente (e o encaminhamento, T41) leva assinatura.
+    const signature = SIGNED.has(template) ? (payload.signatureHtml ?? null) : null;
     blocks.push({
       kind: 'message',
       html: body.html,
@@ -238,6 +266,15 @@ export function renderNotification(
   if (last?.kind === 'message' && last.signatureHtml !== null) {
     const empty = htmlToText(last.signatureHtml) === '' && !/<img\s/i.test(last.signatureHtml);
     if (empty) last.signatureHtml = null;
+  }
+  // T41 RN-07: as mensagens escolhidas, depois do texto e da assinatura do agente.
+  if (template === 'forward') {
+    for (const forwarded of payload.forwardedMessages ?? []) {
+      const body = withInlineImages(forwarded.bodyHtml, payload.attachments, inlineCids);
+      imagesMissing ||= body.missing;
+      blocks.push(text(forwarded.header));
+      blocks.push({ kind: 'message', html: body.html, plain: body.plain, signatureHtml: null });
+    }
   }
   if (imagesMissing) {
     blocks.push(
@@ -272,7 +309,9 @@ export function renderNotification(
     blocks.push({ kind: 'survey', url: payload.csatUrl, days: payload.csatDays ?? null });
   }
   // RN-18: avisos sem ticket não são conversas — nada para responder.
-  if (payload.ticketNumber !== null) blocks.push(text(REPLY_LINE));
+  if (template === 'forward') blocks.push(text(forwardLine(payload.ticketNumber)));
+  else if (template === 'forward_reply') blocks.push(text(FORWARD_REPLY_LINE));
+  else if (payload.ticketNumber !== null) blocks.push(text(REPLY_LINE));
 
   return {
     subject:
@@ -312,6 +351,15 @@ function intro(template: NotificationTemplate, p: NotificationPayload): Block[] 
       ];
     case 'requester_reply':
       return [text(`${p.requesterName} respondeu no chamado ${ticket}:`)];
+    case 'forward':
+      // O destinatário pode nem ser usuário: sem nome, só "Olá.".
+      return [text(p.recipientName ? `Olá, ${p.recipientName}.` : 'Olá.')];
+    case 'forward_reply':
+      return [
+        text(
+          `${p.authorName} respondeu ao encaminhamento do chamado ${ticket} (nota interna, o solicitante não vê):`,
+        ),
+      ];
     case 'ticket_assigned':
       return [
         text(`Olá, ${p.recipientName}.`),

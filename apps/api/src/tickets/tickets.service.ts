@@ -10,6 +10,7 @@ import {
   type BulkUpdateTicketsResponse,
   type CreateMessageInput,
   type CreateTicketData,
+  type ForwardTicketData,
   type ListTicketsQuery,
   type TicketCounters,
   type TicketDetail,
@@ -140,7 +141,7 @@ const AUTO_CLOSE_BATCH = 200;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Por que o status mudou sem um agente escolher: o solicitante respondeu ou a rotina da T27. */
-type StatusReason = 'requester_reply' | 'auto_close';
+type StatusReason = 'requester_reply' | 'auto_close' | 'forward_reply';
 
 const toRoles = (roles: readonly string[]) => roles.filter(isKnownRole);
 
@@ -161,6 +162,13 @@ const REF_KIND: Partial<Record<string, 'users' | 'groups' | 'companies' | 'categ
   company_changed: 'companies',
   category_changed: 'categories',
 };
+
+/** T41 RN-02 a RN-04. */
+const invalidForward = (message: string) =>
+  new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, ApiErrorCode.VALIDATION_ERROR, message);
+
+const megabytes = (bytes: number) =>
+  (bytes / (1024 * 1024)).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
 
 const attachmentNotFound = () =>
   new ApiException(HttpStatus.NOT_FOUND, ApiErrorCode.NOT_FOUND, 'Anexo não encontrado.');
@@ -608,6 +616,142 @@ export class TicketsService {
   }
 
   /**
+   * T41: encaminha o chamado para e-mails externos. Grava a nota interna com os destinatários, o
+   * evento `forwarded` e um e-mail `forward` por destinatário. O controller já exige agente+.
+   */
+  async forward(
+    actor: TicketActor,
+    id: string,
+    input: ForwardTicketData,
+    ip: string | null,
+    upload: IncomingUpload = NO_UPLOAD,
+  ): Promise<TicketDetail> {
+    if (!isAgent(actor)) throw forbidden('Só agentes encaminham chamados.');
+    if (!UUID.test(id)) throw notFound();
+    const { bodyHtml, images } = prepareBody(input, upload.inline);
+    this.attachments.validate(upload.files);
+    this.attachments.validateInline(upload.inline);
+    // RN-01: quem não vê o chamado recebe 404 antes de qualquer leitura ou gravação.
+    if (!(await this.tickets.existsInScope(actor, id))) throw notFound();
+
+    const sources = await this.tickets.forwardSources(id, input.messageIds);
+    if (sources.messages.length !== input.messageIds.length) {
+      throw invalidForward('messageIds: há mensagens que não são deste chamado.');
+    }
+    await this.assertForwardRecipients(input.to, sources.requesterEmail);
+
+    // RN-04: tudo que vai no e-mail precisa caber no teto, senão nada é gravado.
+    const carried: StoredFile[] = sources.messages.flatMap((message) =>
+      message.attachments.map((a) => ({
+        storageKey: a.storageKey,
+        filename: a.filename,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+        ...(a.inline ? { inlineId: a.id } : {}),
+      })),
+    );
+    const total =
+      carried.reduce((sum, a) => sum + a.sizeBytes, 0) +
+      [...upload.files, ...images.map((image) => image.file)].reduce(
+        (sum, file) => sum + file.buffer.length,
+        0,
+      );
+    const limit = this.notifications.attachmentLimitBytes;
+    if (total > limit) {
+      throw invalidForward(
+        `Os anexos somam ${megabytes(total)} MB; o limite do e-mail é ${megabytes(limit)} MB.`,
+      );
+    }
+
+    const stored = await this.storeUpload(upload.files, images);
+    const emits = await this.withStoredFiles(stored, () =>
+      this.tickets.transaction(async (tx) => {
+        const ticket = await this.lockOrThrow(tx, actor, id);
+        if (ticket.status === 'closed') throw ticketClosed();
+        if (input.version !== undefined && input.version !== ticket.version) {
+          throw versionConflict(ticket.version);
+        }
+        // RN-05: nota interna com os destinatários. RN-06: status, responsável e SLA intactos.
+        const message = await this.tickets.addMessage(tx, {
+          ticketId: id,
+          authorId: actor.id,
+          kind: 'internal',
+          via: 'portal',
+          bodyHtml,
+          forwardTo: [...input.to],
+        });
+        await this.attachments.createRecords(tx, message.id, stored);
+        await this.tickets.update(tx, id, {}, false);
+        await this.events.append(tx, {
+          ticketId: id,
+          actorId: actor.id,
+          type: 'message_added',
+          data: { messageId: message.id, kind: 'internal' },
+          ip,
+        });
+        await this.events.append(tx, {
+          ticketId: id,
+          actorId: actor.id,
+          type: 'forwarded',
+          data: { messageId: message.id, to: [...input.to], messageIds: [...input.messageIds] },
+          ip,
+        });
+        await this.notifications.enqueue(tx, {
+          type: 'forward',
+          ticket: notified(ticket),
+          actorId: actor.id,
+          to: input.to,
+          message: { bodyHtml, attachments: [...stored, ...carried] },
+          forwardedMessages: sources.messages.map((m) => ({
+            authorName: m.authorName,
+            createdAt: m.createdAt,
+            bodyHtml: m.bodyHtml,
+          })),
+        });
+        return [
+          {
+            name: TicketDomainEvent.messageAdded,
+            payload: {
+              ticketId: id,
+              messageId: message.id,
+              kind: 'internal',
+              authorId: actor.id,
+              authorIsRequester: actor.id === ticket.requesterId,
+            } satisfies TicketMessageAddedEvent,
+          },
+        ];
+      }),
+    );
+
+    this.emitAll(emits);
+    return this.toDetail(await this.tickets.loadAfterWrite(actor, id), actor);
+  }
+
+  /** T41 RN-11/RN-12: o endereço recebeu algum encaminhamento deste chamado. */
+  isForwardRecipient(ticketId: string, email: string): Promise<boolean> {
+    return this.tickets.isForwardRecipient(ticketId, email);
+  }
+
+  /** T41 RN-02: nem a própria caixa, nem a de um grupo, nem o solicitante, nem usuário inativo. */
+  private async assertForwardRecipients(
+    to: readonly string[],
+    requesterEmail: string,
+  ): Promise<void> {
+    const own = this.notifications.mailboxAddress;
+    const inbound = new Set(await this.groups.inboundEmailsAmong(to));
+    for (const email of to) {
+      if (email === own || inbound.has(email)) {
+        throw invalidForward(`${email} é uma caixa do próprio help desk.`);
+      }
+      if (email === requesterEmail) {
+        throw invalidForward(`${email} é o solicitante: responda pelo chamado.`);
+      }
+      const user = await this.users.findByEmail(email);
+      if (user && !user.active) throw invalidForward(`${email} é de um usuário inativo.`);
+    }
+  }
+
+  /**
    * Anexo para download (T13): o ticket precisa estar no escopo e, para quem não é agente, a
    * mensagem precisa ser pública. Qualquer falha → 404.
    */
@@ -917,6 +1061,9 @@ export class TicketsService {
   /**
    * T21 RN-12: mensagem pública que chegou por e-mail num ticket existente. Ticket fechado →
    * `closed`, sem gravar nada: quem chama abre um ticket novo (RN-13).
+   *
+   * T41 RN-13 a RN-15: com `forward`, é a resposta a um encaminhamento — nota interna, só
+   * `pending` volta para `open`, e o aviso `forward_reply` vai ao responsável ou ao grupo.
    */
   async addEmailMessage(
     author: EmailAuthor,
@@ -924,8 +1071,10 @@ export class TicketsService {
     input: { bodyHtml: string; quotedHtml: string | null },
     stored: StoredFile[],
     write: EmailWrite,
+    forward = false,
   ): Promise<'added' | 'closed'> {
     const agent = isAgent({ roles: toRoles(author.roles) });
+    const kind = forward ? 'internal' : 'public';
     const emits = await this.tickets.transaction(async (tx) => {
       const ticket = await this.lockOrThrow(tx, EMAIL_SCOPE, ticketId);
       if (ticket.status === 'closed') return null;
@@ -934,29 +1083,35 @@ export class TicketsService {
       const pending: PendingEmit[] = [];
       let statusEvent: Omit<NewEvent, 'ticketId' | 'actorId' | 'ip'> | null = null;
       const fromRequesterSide = !agent || author.id === ticket.requesterId;
+      const reason: StatusReason = forward ? 'forward_reply' : 'requester_reply';
+      // T41: o agente que responde ao aviso por e-mail grava a nota sem reabrir.
+      const reopens = forward
+        ? !agent && ticket.status === 'pending'
+        : fromRequesterSide && (ticket.status === 'pending' || ticket.status === 'resolved');
 
-      if (agent && author.id !== ticket.requesterId && !ticket.firstResponseAt) {
+      if (!forward && agent && author.id !== ticket.requesterId && !ticket.firstResponseAt) {
         changes.firstResponseAt = new Date();
       }
-      if (fromRequesterSide && (ticket.status === 'pending' || ticket.status === 'resolved')) {
+      if (reopens) {
         const plan = planStatusChange(ticket.status, 'open', ticket.companyId, new Date());
         if (plan) {
           Object.assign(changes, { status: plan.to }, plan.timestamps);
           statusEvent = {
             type: 'status_changed',
-            data: { from: plan.from, to: plan.to, reason: 'requester_reply' },
+            data: { from: plan.from, to: plan.to, reason },
           };
-          pending.push(statusEmit(ticketId, author.id, plan.from, plan.to, 'requester_reply'));
+          pending.push(statusEmit(ticketId, author.id, plan.from, plan.to, reason));
         }
       }
 
       const message = await this.tickets.addMessage(tx, {
         ticketId,
         authorId: author.id,
-        kind: 'public',
+        kind,
         via: 'email',
         bodyHtml: input.bodyHtml,
         quotedHtml: input.quotedHtml,
+        ...(forward ? { forwardReply: true } : {}),
       });
       await this.attachments.createRecords(tx, message.id, stored);
       await this.applySla(ticket, changes);
@@ -965,28 +1120,39 @@ export class TicketsService {
         ticketId,
         actorId: author.id,
         type: 'message_added',
-        data: { messageId: message.id, kind: 'public' },
+        data: { messageId: message.id, kind },
       });
       if (statusEvent) {
         await this.events.append(tx, { ...statusEvent, ticketId, actorId: author.id });
       }
       await write(tx, ticket);
-      await this.notifications.enqueue(tx, {
-        type: 'public_reply',
-        ticket: notified(ticket),
-        actorId: author.id,
-        authorIsAgent: agent,
-        via: 'email',
-        message: { bodyHtml: input.bodyHtml, attachments: stored },
-        resolved: false,
-      });
+      const notifiedMessage = { bodyHtml: input.bodyHtml, attachments: stored };
+      await this.notifications.enqueue(
+        tx,
+        forward
+          ? {
+              type: 'forward_reply',
+              ticket: notified(ticket),
+              actorId: author.id,
+              message: notifiedMessage,
+            }
+          : {
+              type: 'public_reply',
+              ticket: notified(ticket),
+              actorId: author.id,
+              authorIsAgent: agent,
+              via: 'email',
+              message: notifiedMessage,
+              resolved: false,
+            },
+      );
 
       pending.unshift({
         name: TicketDomainEvent.messageAdded,
         payload: {
           ticketId,
           messageId: message.id,
-          kind: 'public',
+          kind,
           authorId: author.id,
           authorIsRequester: author.id === ticket.requesterId,
         } satisfies TicketMessageAddedEvent,

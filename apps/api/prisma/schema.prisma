@@ -258,11 +258,11 @@ model Ticket {
   createdAt          DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt          DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  requester     User              @relation("TicketRequester", fields: [requesterId], references: [id])
-  assignee      User?             @relation("TicketAssignee", fields: [assigneeId], references: [id])
-  group         Group             @relation(fields: [groupId], references: [id])
-  category      Category          @relation(fields: [categoryId], references: [id])
-  company       Company?          @relation(fields: [companyId], references: [id])
+  requester     User                @relation("TicketRequester", fields: [requesterId], references: [id])
+  assignee      User?               @relation("TicketAssignee", fields: [assigneeId], references: [id])
+  group         Group               @relation(fields: [groupId], references: [id])
+  category      Category            @relation(fields: [categoryId], references: [id])
+  company       Company?            @relation(fields: [companyId], references: [id])
   messages      TicketMessage[]
   events        TicketEvent[]
   notifications Notification[]
@@ -290,6 +290,10 @@ model TicketMessage {
   bodyHtml     String                   @map("body_html")
   /// Trecho citado de um e-mail de resposta. A UI mostra recolhido.
   quotedHtml   String?                  @map("quoted_html")
+  /// T41: destinatários do encaminhamento (minúsculas). Só na nota interna que encaminhou.
+  forwardTo    String[]                 @default([]) @map("forward_to")
+  /// T41: nota interna criada pela resposta de um destinatário de encaminhamento.
+  forwardReply Boolean                  @default(false) @map("forward_reply")
   /// T38: gerada pelo banco (corpo + texto citado, sem acento, dicionário portuguese). Só leitura.
   searchVector Unsupported("tsvector")? @map("search_vector")
   createdAt    DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -342,7 +346,7 @@ model TicketEvent {
   id        BigInt   @id @default(autoincrement())
   ticketId  String   @map("ticket_id") @db.Uuid
   actorId   String   @map("actor_id") @db.Uuid
-  /// created | message_added | status_changed | priority_changed | assigned | group_changed | category_changed | company_changed
+  /// created | message_added | status_changed | priority_changed | assigned | group_changed | category_changed | company_changed | forwarded (T41)
   type      String
   data      Json     @default("{}")
   ip        String?  @db.Inet
@@ -408,6 +412,8 @@ model EmailMessageRef {
   messageId String         @id @map("message_id")
   ticketId  String         @map("ticket_id") @db.Uuid
   direction EmailDirection
+  /// T41: pertence à conversa de encaminhamento (e-mail `forward` ou resposta a ele).
+  forward   Boolean        @default(false)
   createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
 
   ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)

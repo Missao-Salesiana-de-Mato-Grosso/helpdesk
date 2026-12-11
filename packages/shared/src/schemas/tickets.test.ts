@@ -4,6 +4,7 @@ import {
   bulkUpdateTicketsSchema,
   createMessageSchema,
   createTicketSchema,
+  forwardTicketSchema,
   listTicketsQuerySchema,
 } from './tickets.js';
 
@@ -145,5 +146,34 @@ describe('bulkUpdateTicketsSchema (spec T35)', () => {
     );
     expect(valid({ tickets, changes: { subject: 'x' } })).toBe(false);
     expect(valid({ tickets, changes: { priority: 'high' }, extra: 1 })).toBe(false);
+  });
+});
+
+const forward = (input: Record<string, unknown>) =>
+  forwardTicketSchema.safeParse({ bodyHtml: '<p>Segue</p>', ...input });
+
+describe('forwardTicketSchema (spec T41)', () => {
+  it('CT-02 aceita de 1 a 5 destinatários e normaliza para minúsculas', () => {
+    const result = forward({ to: [' Fornecedor@Example.COM '] });
+    expect(result.success && result.data.to).toEqual(['fornecedor@example.com']);
+    expect(result.success && result.data.messageIds).toEqual([]);
+    const five = Array.from({ length: 5 }, (_, i) => `p${i}@example.com`);
+    expect(forward({ to: five }).success).toBe(true);
+  });
+
+  it('CT-02 recusa nenhum, mais de 5, repetidos (mesmo com maiúsculas) e inválidos', () => {
+    expect(forward({ to: [] }).success).toBe(false);
+    const six = Array.from({ length: 6 }, (_, i) => `p${i}@example.com`);
+    expect(forward({ to: six }).success).toBe(false);
+    expect(forward({ to: ['a@example.com', 'A@example.com'] }).success).toBe(false);
+    expect(forward({ to: ['não é e-mail'] }).success).toBe(false);
+  });
+
+  it('exige texto e mensagens sem repetição', () => {
+    expect(forwardTicketSchema.safeParse({ to: ['a@example.com'], bodyHtml: '' }).success).toBe(
+      false,
+    );
+    const id = '00000000-0000-4000-8000-000000000001';
+    expect(forward({ to: ['a@example.com'], messageIds: [id, id] }).success).toBe(false);
   });
 });

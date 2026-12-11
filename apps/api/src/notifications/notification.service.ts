@@ -22,6 +22,7 @@ import {
 } from './mailer.js';
 import {
   AUTO_SUBMITTED,
+  FORWARD_TEMPLATES,
   NOTIFICATION_TEMPLATES,
   notificationPayload,
   renderNotification,
@@ -67,7 +68,26 @@ export type NotificationEvent =
     }
   | { type: 'resolved'; ticket: NotifiedTicket; actorId: string }
   /** T36 RN-13: a distribuição automática atribuiu o ticket a `ticket.assigneeId`. */
-  | { type: 'auto_assigned'; ticket: NotifiedTicket; actorId: string };
+  | { type: 'auto_assigned'; ticket: NotifiedTicket; actorId: string }
+  /** T41 RN-05: encaminhamento; um e-mail `forward` por endereço de `to` (não precisam ser usuários). */
+  | {
+      type: 'forward';
+      ticket: NotifiedTicket;
+      actorId: string;
+      to: readonly string[];
+      /** O texto do agente e todos os arquivos que vão junto (novos e das mensagens escolhidas). */
+      message: NotifiedMessage;
+      forwardedMessages: readonly ForwardedMessage[];
+    }
+  /** T41 RN-15: resposta de um destinatário de encaminhamento (nota interna). */
+  | { type: 'forward_reply'; ticket: NotifiedTicket; actorId: string; message: NotifiedMessage };
+
+/** T41 RN-07: uma mensagem do chamado que vai citada no encaminhamento. */
+export interface ForwardedMessage {
+  authorName: string;
+  createdAt: Date;
+  bodyHtml: string;
+}
 
 export interface OutboxResult {
   sent: number;
@@ -133,6 +153,7 @@ export class NotificationService {
   private readonly batchSize: number;
   private readonly maxAttempts: number;
   private readonly maxAttachmentBytes: number;
+  private readonly forwardDate: Intl.DateTimeFormat;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -153,6 +174,21 @@ export class NotificationService {
     this.batchSize = config.get('NOTIFICATIONS_BATCH_SIZE', { infer: true });
     this.maxAttempts = config.get('NOTIFICATIONS_MAX_ATTEMPTS', { infer: true });
     this.maxAttachmentBytes = config.get('NOTIFICATIONS_MAX_ATTACHMENT_BYTES', { infer: true });
+    this.forwardDate = new Intl.DateTimeFormat('pt-BR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+      timeZone: config.get('BUSINESS_TIMEZONE', { infer: true }),
+    });
+  }
+
+  /** T41 RN-02: o endereço da própria caixa (`MAIL_FROM`), em minúsculas. */
+  get mailboxAddress(): string {
+    return this.ownAddress;
+  }
+
+  /** T41 RN-04: teto dos anexos de um e-mail; o encaminhamento acima dele é recusado. */
+  get attachmentLimitBytes(): number {
+    return this.maxAttachmentBytes;
   }
 
   /** RN-09: chamado dentro da transação que grava o ticket ou a mensagem. Não envia nada. */
@@ -173,15 +209,24 @@ export class NotificationService {
     const nameOf = (id: string) => contacts.find((c) => c.id === id)?.name ?? '';
     const message = 'message' in event ? event.message : null;
     // T31 RN-09: a assinatura do autor é congelada aqui, como o resto do payload.
+    // T41 RN-07: o encaminhamento também leva a assinatura de quem encaminhou.
     const signed =
-      event.type === 'public_reply' &&
-      event.via === 'portal' &&
-      recipients.some(({ template }) => template === 'reply');
+      (event.type === 'public_reply' &&
+        event.via === 'portal' &&
+        recipients.some(({ template }) => template === 'reply')) ||
+      event.type === 'forward';
     const signatureHtml = signed ? await this.signatures.signatureOf(event.actorId) : null;
     // T33 RN-11: as imagens da assinatura também ficam congeladas.
     const signatureImages = signatureHtml
       ? await this.signatures.imagesIn(event.actorId, signatureHtml)
       : [];
+    const forwardedMessages =
+      event.type === 'forward'
+        ? event.forwardedMessages.map((m) => ({
+            header: `Em ${this.forwardDate.format(m.createdAt)}, ${m.authorName} escreveu:`,
+            bodyHtml: m.bodyHtml,
+          }))
+        : null;
 
     await tx.notification.createMany({
       data: recipients.map(({ template, to, userId }) => {
@@ -206,8 +251,9 @@ export class NotificationService {
           requesterName: nameOf(ticket.requesterId),
           companyName: companies[0]?.name ?? null,
           categoryName: categories[0]?.name ?? null,
-          ...(template === 'reply' && signatureHtml ? { signatureHtml } : {}),
-          ...(template === 'reply' && signatureImages.length > 0 ? { signatureImages } : {}),
+          ...(signedTemplate(template) && signatureHtml ? { signatureHtml } : {}),
+          ...(signedTemplate(template) && signatureImages.length > 0 ? { signatureImages } : {}),
+          ...(template === 'forward' && forwardedMessages ? { forwardedMessages } : {}),
           // T40 RN-06: o link de avaliação só no e-mail do solicitante.
           ...(surveyToken && userId === ticket.requesterId
             ? {
@@ -275,6 +321,23 @@ export class NotificationService {
           );
         }
         return this.groupPlanned('requester_reply', group);
+      case 'forward':
+        // T41 RN-08: endereços soltos, sem portal; o externo vira usuário só quando responder.
+        return event.to.map((email) => ({
+          template: 'forward' as const,
+          to: { email, name: '', portal: false },
+          includeActor: true,
+          userId: null,
+          active: true,
+        }));
+      case 'forward_reply':
+        // T41 RN-15: ao responsável ou ao grupo; nunca ao solicitante.
+        if (ticket.assigneeId) {
+          return (await this.users.contactsByIds([ticket.assigneeId])).map((user) =>
+            userPlanned('forward_reply', user, false),
+          );
+        }
+        return this.groupPlanned('forward_reply', group);
       case 'auto_assigned':
         if (!ticket.assigneeId) return [];
         return (await this.users.contactsByIds([ticket.assigneeId])).map((user) =>
@@ -376,7 +439,13 @@ export class NotificationService {
       if (row.ticketId && row.emailMessageId) {
         // Um reenvio depois de queda (RN-11) já pode ter gravado a mesma referência.
         await tx.emailMessageRef.createMany({
-          data: { messageId: row.emailMessageId, ticketId: row.ticketId, direction: 'outbound' },
+          data: {
+            messageId: row.emailMessageId,
+            ticketId: row.ticketId,
+            direction: 'outbound',
+            // T41 RN-10: quem responder a este e-mail fala na conversa de encaminhamento.
+            forward: isTemplate(row.template) && FORWARD_TEMPLATES.has(row.template),
+          },
           skipDuplicates: true,
         });
       }
@@ -418,7 +487,12 @@ export class NotificationService {
     const messageId = row.emailMessageId ?? `<n-${row.id}@${this.messageIdDomain}>`;
 
     const references = row.ticketId
-      ? await this.threadOf(row.ticketId, row.toEmail, messageId)
+      ? await this.threadOf(
+          row.ticketId,
+          row.toEmail,
+          messageId,
+          FORWARD_TEMPLATES.has(row.template),
+        )
       : [];
 
     const files = await this.openAttachments(row.id, payload);
@@ -452,12 +526,19 @@ export class NotificationService {
   /**
    * RN-17: o thread deste destinatário, do mais antigo para o mais novo — os e-mails recebidos
    * no ticket (T21) e os que ele mesmo já recebeu. Avisos a outras pessoas (ao grupo, por exemplo)
-   * ficam de fora: ele nunca os viu.
+   * ficam de fora: ele nunca os viu. T41 RN-09: a conversa de encaminhamento (`forward`) e a do
+   * solicitante não se misturam.
    */
-  private async threadOf(ticketId: string, toEmail: string, own: string): Promise<string[]> {
+  private async threadOf(
+    ticketId: string,
+    toEmail: string,
+    own: string,
+    forward: boolean,
+  ): Promise<string[]> {
+    const templates = [...FORWARD_TEMPLATES];
     const [inbound, outbound] = await Promise.all([
       this.prisma.emailMessageRef.findMany({
-        where: { ticketId, direction: 'inbound' },
+        where: { ticketId, direction: 'inbound', forward },
         select: { messageId: true, createdAt: true },
         orderBy: { createdAt: 'desc' },
         take: MAX_REFERENCES,
@@ -468,6 +549,7 @@ export class NotificationService {
           status: 'sent',
           toEmail: { equals: toEmail, mode: 'insensitive' },
           emailMessageId: { not: own },
+          template: forward ? { in: templates } : { notIn: templates },
         },
         select: { emailMessageId: true, sentAt: true },
         orderBy: { sentAt: 'desc' },
@@ -500,7 +582,12 @@ export class NotificationService {
     inlineCids: Map<string, string> | null;
     signatureCids: Map<string, string> | null;
   }> {
-    const referenced = new Set(referencedImageIds(payload.bodyHtml ?? ''));
+    // T41 RN-04: as imagens das mensagens citadas no encaminhamento também são embutidas.
+    const referenced = new Set(
+      [payload.bodyHtml ?? '', ...(payload.forwardedMessages ?? []).map((m) => m.bodyHtml)].flatMap(
+        (html) => referencedImageIds(html),
+      ),
+    );
     const inline = payload.attachments.filter(
       (a) => a.inline === true && a.id !== undefined && referenced.has(a.id),
     );
@@ -558,6 +645,10 @@ export class NotificationService {
     }
   }
 }
+
+/** T31 RN-08 e T41 RN-07: os templates que levam a assinatura de quem escreveu. */
+const signedTemplate = (template: NotificationTemplate) =>
+  template === 'reply' || template === 'forward';
 
 const bytes = (list: PayloadAttachment[]) => list.reduce((sum, a) => sum + a.sizeBytes, 0);
 

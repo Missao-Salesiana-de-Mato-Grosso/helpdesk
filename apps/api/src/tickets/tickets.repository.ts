@@ -17,7 +17,14 @@ function visibility(viewer: Pick<ScopeUser, 'roles'>) {
     messages: agent ? {} : { kind: 'public' as const },
     events: agent
       ? {}
-      : { NOT: { type: 'message_added', data: { path: ['kind'], equals: 'internal' } } },
+      : {
+          NOT: [
+            { type: 'message_added', data: { path: ['kind'], equals: 'internal' } },
+            // T41 RN-18: o encaminhamento e o que a resposta dele causou não aparecem.
+            { type: 'forwarded' },
+            { type: 'status_changed', data: { path: ['reason'], equals: 'forward_reply' } },
+          ],
+        },
   };
 }
 
@@ -155,6 +162,29 @@ export interface NewMessage {
   via: 'portal' | 'email';
   bodyHtml: string;
   quotedHtml?: string | null;
+  /** T41 RN-05: destinatários, na nota interna que encaminhou. */
+  forwardTo?: string[];
+  /** T41 RN-13: nota criada pela resposta a um encaminhamento. */
+  forwardReply?: boolean;
+}
+
+/** T41: o que o encaminhamento precisa ler do chamado antes de gravar. */
+export interface ForwardSources {
+  requesterEmail: string;
+  messages: {
+    id: string;
+    bodyHtml: string;
+    createdAt: Date;
+    authorName: string;
+    attachments: {
+      id: string;
+      storageKey: string;
+      filename: string;
+      mimeType: string;
+      sizeBytes: number;
+      inline: boolean;
+    }[];
+  }[];
 }
 
 /**
@@ -465,6 +495,55 @@ export class TicketsRepository {
       where: { AND: [ticketScope(viewer), where] },
       select: { id: true, number: true, requesterId: true, status: true },
     });
+  }
+
+  /**
+   * T41 RN-02/RN-03: e-mail do solicitante e as mensagens escolhidas, só as deste chamado, em
+   * ordem cronológica. Quem chama já conferiu o escopo.
+   */
+  async forwardSources(ticketId: string, messageIds: readonly string[]): Promise<ForwardSources> {
+    const [ticket, messages] = await Promise.all([
+      this.prisma.ticket.findUniqueOrThrow({
+        where: { id: ticketId },
+        select: { requester: { select: { email: true } } },
+      }),
+      messageIds.length === 0
+        ? Promise.resolve([])
+        : this.prisma.ticketMessage.findMany({
+            where: { ticketId, id: { in: [...messageIds] } },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            select: {
+              id: true,
+              bodyHtml: true,
+              createdAt: true,
+              author: { select: { name: true } },
+              attachments: {
+                select: {
+                  id: true,
+                  storageKey: true,
+                  filename: true,
+                  mimeType: true,
+                  sizeBytes: true,
+                  inline: true,
+                },
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              },
+            },
+          }),
+    ]);
+    return {
+      requesterEmail: ticket.requester.email.toLowerCase(),
+      messages: messages.map(({ author, ...message }) => ({ ...message, authorName: author.name })),
+    };
+  }
+
+  /** T41 RN-11/RN-12: o endereço recebeu algum encaminhamento deste chamado. */
+  async isForwardRecipient(ticketId: string, email: string): Promise<boolean> {
+    const found = await this.prisma.ticketMessage.findFirst({
+      where: { ticketId, forwardTo: { has: email.toLowerCase() } },
+      select: { id: true },
+    });
+    return found !== null;
   }
 
   async addMessage(tx: Tx, data: NewMessage): Promise<{ id: string }> {

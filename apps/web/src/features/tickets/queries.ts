@@ -3,6 +3,7 @@ import type {
   BulkUpdateTicketsResponse,
   CreateMessageInput,
   CreateTicketInput,
+  ForwardTicketInput,
   NamedRef,
   TicketCounters,
   TicketDetail,
@@ -240,6 +241,29 @@ export function useReply(ticketId: string) {
       inline?: readonly File[];
     }) =>
       api<TicketDetail>(`/tickets/${ticketId}/messages`, {
+        method: 'POST',
+        body: requestBody(data, files, inline),
+      }),
+    onSuccess: callbacks.onSuccess,
+    onError: (error) => callbacks.reloadOnConflict(ticketId, error),
+  });
+}
+
+/** T41: encaminhar o chamado para e-mails externos. */
+export function useForwardTicket(ticketId: string) {
+  const api = useApi();
+  const callbacks = useTicketWriteCallbacks();
+  return useMutation({
+    mutationFn: ({
+      data,
+      files = [],
+      inline = [],
+    }: {
+      data: ForwardTicketInput;
+      files?: readonly File[];
+      inline?: readonly File[];
+    }) =>
+      api<TicketDetail>(`/tickets/${ticketId}/forward`, {
         method: 'POST',
         body: requestBody(data, files, inline),
       }),
