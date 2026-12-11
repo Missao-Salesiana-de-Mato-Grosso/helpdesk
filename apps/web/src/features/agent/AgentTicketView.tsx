@@ -56,7 +56,12 @@ export function AgentTicketView({ ticket, me }: { ticket: TicketDetail; me: MeRe
               </Button>
             )}
           </Group>
-          <ForwardModal ticket={ticket} opened={forwarding} onClose={() => setForwarding(false)} />
+          <ForwardModal
+            key={forwarding ? 'open' : 'closed'}
+            ticket={ticket}
+            opened={forwarding}
+            onClose={() => setForwarding(false)}
+          />
           {conflict && (
             <Alert
               color="orange"

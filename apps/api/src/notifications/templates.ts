@@ -107,7 +107,16 @@ export const notificationPayload = z.object({
    * T41 RN-07: mensagens do chamado escolhidas para o `forward`, em ordem, com o cabeçalho
    * ("Em <data>, <autor> escreveu:") já montado no enqueue. Ausente nos outros templates.
    */
-  forwardedMessages: z.array(z.object({ header: z.string(), bodyHtml: z.string() })).optional(),
+  forwardedMessages: z
+    .array(
+      z.object({
+        header: z.string(),
+        bodyHtml: z.string(),
+        /** #82: texto citado do e-mail. Ausente nas linhas gravadas antes. */
+        quotedHtml: z.string().nullable().optional(),
+      }),
+    )
+    .optional(),
 });
 
 export type NotificationPayload = z.infer<typeof notificationPayload>;
@@ -271,9 +280,20 @@ export function renderNotification(
   if (template === 'forward') {
     for (const forwarded of payload.forwardedMessages ?? []) {
       const body = withInlineImages(forwarded.bodyHtml, payload.attachments, inlineCids);
-      imagesMissing ||= body.missing;
+      // #82: o texto citado vai junto, logo abaixo do corpo.
+      const quoted = forwarded.quotedHtml
+        ? withInlineImages(forwarded.quotedHtml, payload.attachments, inlineCids)
+        : null;
+      imagesMissing ||= body.missing || (quoted?.missing ?? false);
       blocks.push(text(forwarded.header));
-      blocks.push({ kind: 'message', html: body.html, plain: body.plain, signatureHtml: null });
+      blocks.push({
+        kind: 'message',
+        html: quoted
+          ? `${body.html}<blockquote style="margin:12px 0 0;padding:0 0 0 10px;border-left:2px solid #ccc;color:#555">${quoted.html}</blockquote>`
+          : body.html,
+        plain: quoted ? `${body.plain}\n\n${quoted.plain}` : body.plain,
+        signatureHtml: null,
+      });
     }
   }
   if (imagesMissing) {

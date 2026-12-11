@@ -254,6 +254,20 @@ describe('encaminhar para e-mail externo — T41 (e2e)', () => {
         where: { id: f.users.ag1 },
         data: { signatureHtml: '<p>Ana — TI</p>' },
       });
+      // #82: a demanda pode estar no texto citado do e-mail original.
+      await t.prisma.ticketMessage.updateMany({
+        where: { ticketId: ticket.id },
+        data: { quotedHtml: '<p>Demanda citada</p>' },
+      });
+      await t.prisma.attachment.create({
+        data: {
+          messageId: await firstMessage(ticket.id),
+          storageKey: 'termo-aditivo',
+          filename: 'termo aditivo 40h.docx',
+          mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          sizeBytes: 1000,
+        },
+      });
       const res = await forward(
         'ag1',
         ticket.id,
@@ -262,6 +276,13 @@ describe('encaminhar para e-mail externo — T41 (e2e)', () => {
       expect(res.status).toBe(201);
       const row = await t.prisma.notification.findFirstOrThrow({ where: { template: 'forward' } });
       expect(payloadOf(row)).toMatchObject({ portalUrl: null, signatureHtml: '<p>Ana — TI</p>' });
+      // Os anexos das mensagens escolhidas vão junto (RN-04).
+      expect(payloadOf(row).attachments).toEqual([
+        expect.objectContaining({
+          filename: 'termo aditivo 40h.docx',
+          storageKey: 'termo-aditivo',
+        }),
+      ]);
 
       await notifications.processOutbox();
       const mail = mailer.sent.find((m) => m.to === SUPPLIER)!;
@@ -270,6 +291,7 @@ describe('encaminhar para e-mail externo — T41 (e2e)', () => {
       expect(mail.text).toContain('Ana — TI');
       expect(mail.text).toMatch(/Em .*, req1 escreveu:/);
       expect(mail.text).toContain('Corpo');
+      expect(mail.text).toContain('Demanda citada');
       expect(mail.text).toContain(`Mantenha o [#${ticket.number}] no assunto.`);
       expect(mail.text).not.toContain('portal');
       expect(mail.headers['Auto-Submitted']).toBeUndefined();

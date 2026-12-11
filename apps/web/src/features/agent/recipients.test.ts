@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { checkRecipients } from './recipients.ts';
+import { checkRecipients, publicMessageIds } from './recipients.ts';
+
+describe('publicMessageIds (#82)', () => {
+  it('só as públicas, na ordem', () => {
+    expect(
+      publicMessageIds([
+        { id: 'a', kind: 'public' },
+        { id: 'b', kind: 'internal' },
+        { id: 'c', kind: 'public' },
+      ]),
+    ).toEqual(['a', 'c']);
+  });
+});
 
 describe('checkRecipients (T41)', () => {
   it('normaliza para minúsculas', () => {

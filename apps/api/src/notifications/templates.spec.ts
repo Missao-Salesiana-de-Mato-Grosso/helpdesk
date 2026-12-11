@@ -361,6 +361,27 @@ describe('templates do encaminhamento (T41)', () => {
     expect(mail.text).not.toContain('Responda este e-mail para continuar o atendimento.');
   });
 
+  it('#82 forward leva o texto citado de cada mensagem, embaixo do corpo', () => {
+    const mail = renderNotification(
+      'forward',
+      forwardPayload({
+        forwardedMessages: [
+          {
+            header: 'Em 10/12/2026 10:27, Eduardo escreveu:',
+            bodyHtml: '<p>Verificar a demanda abaixo.</p>',
+            quotedHtml: '<p>Demanda: termo aditivo de 42h ou 40h.</p>',
+          },
+        ],
+      }),
+      true,
+    );
+    expect(mail.text.indexOf('Verificar a demanda abaixo.')).toBeLessThan(
+      mail.text.indexOf('Demanda: termo aditivo de 42h ou 40h.'),
+    );
+    expect(mail.html).toContain('<blockquote');
+    expect(mail.html).toContain('Demanda: termo aditivo de 42h ou 40h.');
+  });
+
   it('CT-07 forward com nome do destinatário cumprimenta pelo nome', () => {
     expect(
       renderNotification('forward', forwardPayload({ recipientName: 'João' }), true).text,
