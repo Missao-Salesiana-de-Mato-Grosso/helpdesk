@@ -239,10 +239,10 @@ describe('encaminhar para e-mail externo — T41 (e2e)', () => {
       expect(await outbox()).toEqual([]);
     });
 
-    it('CT-06 chamado fechado: 409 TICKET_CLOSED', async () => {
+    it('CT-06 chamado fechado: 422 TICKET_CLOSED', async () => {
       const ticket = await f.ticket({ requester: 'req1', group: 'G1', status: 'closed' });
       const res = await forward('ag1', ticket.id, forwardBody());
-      expect(res.status).toBe(409);
+      expect(res.status).toBe(422);
       expect(res.body).toMatchObject({ code: 'TICKET_CLOSED' });
     });
   });

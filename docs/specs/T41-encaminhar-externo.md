@@ -29,7 +29,7 @@ Discovery e decisões (Q1 a Q8): `msmt-workspace/docs/discovery/helpdesk-encamin
 
 **Encaminhar**
 
-- **RN-01** — Só **agente, supervisor e admin** encaminham, e só chamados no seu escopo (fora do escopo → 404). Chamado **fechado** não é encaminhado (409 `TICKET_CLOSED`); aberto, pendente e resolvido podem.
+- **RN-01** — Só **agente, supervisor e admin** encaminham, e só chamados no seu escopo (fora do escopo → 404). Chamado **fechado** não é encaminhado (422 `TICKET_CLOSED`); aberto, pendente e resolvido podem.
 - **RN-02** — De **1 a 5 destinatários** por encaminhamento (Q5), e-mails válidos, sem repetição (comparação sem maiúsculas). São recusados (422 `VALIDATION_ERROR`, com o endereço na mensagem):
   - o e-mail da própria caixa (`MAIL_FROM`) e os e-mails de entrada dos grupos (`groups.inbound_email`), para não criar loop;
   - o e-mail do **solicitante** do chamado (para ele, o caminho é a resposta pública);
@@ -91,7 +91,7 @@ Discovery e decisões (Q1 a Q8): `msmt-workspace/docs/discovery/helpdesk-encamin
 ```
 
 - `201`: `TicketDetail` atualizado (com a nota interna nova).
-- Erros: `422 VALIDATION_ERROR` (RN-02, RN-03, RN-04), `403`, `404`, `409 TICKET_CLOSED`, `409` de versão.
+- Erros: `422 VALIDATION_ERROR` (RN-02, RN-03, RN-04), `422 TICKET_CLOSED`, `403`, `404`, `409` de versão.
 
 ### Alterações em respostas existentes
 
@@ -139,7 +139,7 @@ Nenhuma variável nova. Usa `MAIL_FROM`, `NOTIFICATIONS_MAX_ATTACHMENT_BYTES` e 
 | CT-03 | —                                                                  | `to` com a própria caixa, o e-mail de entrada de um grupo, o solicitante ou um usuário inativo          | 422 `VALIDATION_ERROR` com o endereço                                                                                                                                                             | RN-02                      |
 | CT-04 | `messageIds` com mensagem de outro chamado                         | `POST /forward`                                                                                         | 422; nada gravado                                                                                                                                                                                 | RN-03                      |
 | CT-05 | Anexos das mensagens escolhidas + arquivos novos acima do teto     | `POST /forward`                                                                                         | 422 com os tamanhos; nenhuma nota, nenhuma linha na outbox, arquivos novos descartados do storage                                                                                                 | RN-04                      |
-| CT-06 | Chamado fechado                                                    | `POST /forward`                                                                                         | 409 `TICKET_CLOSED`                                                                                                                                                                               | RN-01                      |
+| CT-06 | Chamado fechado                                                    | `POST /forward`                                                                                         | 422 `TICKET_CLOSED`                                                                                                                                                                               | RN-01                      |
 | CT-07 | Linha `forward` na outbox                                          | `processOutbox()`                                                                                       | Assunto `[#n] assunto`; corpo com texto, assinatura, mensagens escolhidas em ordem e rodapé; anexos; sem link do portal; sem `Auto-Submitted`; ref `outbound` com `forward = true`                | RN-07, RN-10               |
 | CT-08 | Encaminhamento já enviado a X e resposta do solicitante no chamado | Novo `forward` a X e novo `reply` ao solicitante saem                                                   | `References` do `forward` só com refs de encaminhamento; `References` do `reply` sem nenhuma ref de encaminhamento                                                                                | RN-09                      |
 | CT-09 | `forward` enviado a X; chamado `pending`                           | `.eml` de X com `In-Reply-To` = Message-ID do `forward`                                                 | Nota **interna** de X (`forward_reply = true`, `via = email`); status `open` com `reason: forward_reply`; ref `inbound` com `forward = true`; `forward_reply` ao responsável; nada ao solicitante | RN-11, RN-13, RN-14, RN-15 |
@@ -156,7 +156,7 @@ Nenhuma variável nova. Usa `MAIL_FROM`, `NOTIFICATIONS_MAX_ATTACHMENT_BYTES` e 
 
 ## 10. Decisões tomadas na implementação
 
-- **Status HTTP**: a rota responde **201** (padrão do `@Post`, igual a `POST /tickets/:id/messages`) e os erros de validação são **422** `VALIDATION_ERROR`, como no resto da API. A spec dizia 200 e 400.
+- **Status HTTP**: a rota responde **201** (padrão do `@Post`, igual a `POST /tickets/:id/messages`) e os erros de validação são **422** `VALIDATION_ERROR`, como no resto da API; chamado fechado é **422** `TICKET_CLOSED` (`ticketClosed()` existente). A spec dizia 200, 400 e 409.
 - **`forward_to`** é `text[]` com padrão vazio (não nulo): é o padrão do Prisma para listas, e "vazio" significa "não é encaminhamento".
 - **Remetente que recebeu encaminhamento (RN-11, 2ª condição)**: vale só para quem não é agente. Senão, um agente que recebeu um encaminhamento e depois responde por e-mail a uma notificação comum do chamado teria a resposta transformada em nota interna.
 - **Aviso `forward_reply`**: o rodapé diz "Para responder a essa pessoa, use Encaminhar no chamado. Responder a este e-mail grava só uma nota interna." A ref de saída desse aviso também fica com `forward = true` e ele entra no thread da conversa de encaminhamento. Assim, se o agente responder ao aviso por e-mail, a resposta vira nota interna e nunca resposta pública ao solicitante.
