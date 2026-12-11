@@ -423,6 +423,45 @@ describe('Agente — filas e detalhe (T12)', () => {
       ).toBeInTheDocument();
     });
 
+    it('#80 nota com e-mail externo vai como encaminhamento e limpa o campo', async () => {
+      let body: unknown;
+      const fetchMock = openTicket(detail(), {
+        [`POST /api/tickets/${TICKET_ID}/forward`]: (init) => {
+          body = jsonBody(init);
+          return jsonResponse(201, detail());
+        },
+      });
+      await userEvent.click(await screen.findByRole('tab', { name: 'Nota interna' }));
+      await userEvent.type(screen.getByLabelText('Nota interna (só a equipe vê)'), 'Podem orçar?');
+      const recipients = screen.getByPlaceholderText('fornecedor@empresa.com.br');
+      await userEvent.type(recipients, 'Fornecedor@Empresa.com.br,');
+      await userEvent.click(screen.getByRole('button', { name: 'Salvar nota e enviar' }));
+
+      await waitFor(() =>
+        expect(body).toEqual({
+          to: ['fornecedor@empresa.com.br'],
+          bodyHtml: 'Podem orçar?',
+          version: 1,
+        }),
+      );
+      expect(callsTo(fetchMock, `POST /api/tickets/${TICKET_ID}/messages`)).toHaveLength(0);
+      expect(await screen.findByRole('button', { name: 'Salvar nota' })).toBeInTheDocument();
+    });
+
+    it('#80 e-mail inválido na nota não envia', async () => {
+      const fetchMock = openTicket(detail());
+      await userEvent.click(await screen.findByRole('tab', { name: 'Nota interna' }));
+      await userEvent.type(screen.getByLabelText('Nota interna (só a equipe vê)'), 'oi');
+      await userEvent.type(
+        screen.getByPlaceholderText('fornecedor@empresa.com.br'),
+        'nao-e-email,',
+      );
+      await userEvent.click(screen.getByRole('button', { name: 'Salvar nota e enviar' }));
+      expect(await screen.findByText('E-mail inválido: nao-e-email')).toBeInTheDocument();
+      expect(callsTo(fetchMock, `POST /api/tickets/${TICKET_ID}/forward`)).toHaveLength(0);
+      expect(callsTo(fetchMock, `POST /api/tickets/${TICKET_ID}/messages`)).toHaveLength(0);
+    });
+
     it('chamado fechado não mostra o botão', async () => {
       openTicket(detail({ status: 'closed' }));
       await screen.findByRole('heading', { name: /#1001/ });

@@ -1,5 +1,6 @@
-import { ActionIcon, Alert, Button, Group, Menu, Stack, Tabs } from '@mantine/core';
+import { ActionIcon, Alert, Button, Group, Menu, Stack, Tabs, TagsInput } from '@mantine/core';
 import {
+  FORWARD_MAX_RECIPIENTS,
   firstName,
   type CannedVariables,
   type CreateMessageInput,
@@ -13,7 +14,8 @@ import { AttachmentPicker } from '../attachments/AttachmentPicker.tsx';
 import { useInlineImages, withInlineImages } from '../attachments/inline-images.ts';
 import { CannedResponsePicker } from '../canned-responses/CannedResponsePicker.tsx';
 import { STATUS_LABEL } from '../tickets/format.ts';
-import { useReply } from '../tickets/queries.ts';
+import { useForwardTicket, useReply } from '../tickets/queries.ts';
+import { checkRecipients } from './recipients.ts';
 
 const SEND_AND: readonly TicketStatus[] = ['pending', 'resolved'];
 
@@ -25,10 +27,13 @@ export interface AgentComposerProps {
 
 /**
  * Abas "Resposta" e "Nota interna" (T12). Cada aba guarda o próprio rascunho e aceita respostas
- * prontas (T26), inseridas na posição do cursor.
+ * prontas (T26), inseridas na posição do cursor. A nota com e-mails externos sai como
+ * encaminhamento (T41, #80).
  */
 export function AgentComposer({ ticket, onError, onCompanyRequired }: AgentComposerProps) {
-  const send = useReply(ticket.id);
+  const reply = useReply(ticket.id);
+  const forward = useForwardTicket(ticket.id);
+  const sending = reply.isPending || forward.isPending;
   const { data: me } = useMe();
   const replyEditor = useRef<HtmlEditorHandle>(null);
   const noteEditor = useRef<HtmlEditorHandle>(null);
@@ -43,6 +48,8 @@ export function AgentComposer({ ticket, onError, onCompanyRequired }: AgentCompo
   const [replyFiles, setReplyFiles] = useState<File[]>([]);
   const [noteFiles, setNoteFiles] = useState<File[]>([]);
   const [emptyTab, setEmptyTab] = useState<'reply' | 'note' | null>(null);
+  const [noteTo, setNoteTo] = useState<string[]>([]);
+  const [noteToError, setNoteToError] = useState<string>();
   const replyImages = useInlineImages();
   const noteImages = useInlineImages();
 
@@ -65,14 +72,37 @@ export function AgentComposer({ ticket, onError, onCompanyRequired }: AgentCompo
       onCompanyRequired();
       return;
     }
+    // #80: nota com e-mails externos é um encaminhamento (T41).
+    const recipients = kind === 'internal' && noteTo.length > 0 ? checkRecipients(noteTo) : null;
+    setNoteToError(recipients?.error);
+    if (recipients?.error) return;
     setEmptyTab(null);
     const images = kind === 'public' ? replyImages : noteImages;
     const upload = images.collect(bodyHtml);
+    if (recipients) {
+      forward.mutate(
+        {
+          data: withInlineImages({ to: recipients.to, bodyHtml, version: ticket.version }, upload),
+          files: noteFiles,
+          inline: upload.inline,
+        },
+        {
+          onSuccess: () => {
+            images.clear();
+            setNoteHtml('');
+            setNoteFiles([]);
+            setNoteTo([]);
+          },
+          onError,
+        },
+      );
+      return;
+    }
     const body: CreateMessageInput = withInlineImages(
       status ? { kind, bodyHtml, status, version: ticket.version } : { kind, bodyHtml },
       upload,
     );
-    send.mutate(
+    reply.mutate(
       { data: body, files: kind === 'public' ? replyFiles : noteFiles, inline: upload.inline },
       {
         onSuccess: () => {
@@ -105,20 +135,20 @@ export function AgentComposer({ ticket, onError, onCompanyRequired }: AgentCompo
           <CannedResponsePicker
             variables={variables}
             onPick={(html) => replyEditor.current?.insertHtml(html)}
-            disabled={send.isPending}
+            disabled={sending}
           />
           <HtmlEditor
             label="Resposta ao solicitante"
             value={replyHtml}
             onChange={setReplyHtml}
             error={emptyError('reply')}
-            disabled={send.isPending}
+            disabled={sending}
             handleRef={replyEditor}
             images={replyImages}
           />
-          <AttachmentPicker files={replyFiles} onChange={setReplyFiles} disabled={send.isPending} />
+          <AttachmentPicker files={replyFiles} onChange={setReplyFiles} disabled={sending} />
           <Group justify="flex-end" gap={4}>
-            <Button onClick={() => submit('public')} loading={send.isPending}>
+            <Button onClick={() => submit('public')} loading={sending}>
               Enviar
             </Button>
             <Menu position="bottom-end">
@@ -127,7 +157,7 @@ export function AgentComposer({ ticket, onError, onCompanyRequired }: AgentCompo
                   size="lg"
                   variant="filled"
                   aria-label="Enviar e mudar a situação"
-                  disabled={send.isPending}
+                  disabled={sending}
                 >
                   ▾
                 </ActionIcon>
@@ -149,21 +179,34 @@ export function AgentComposer({ ticket, onError, onCompanyRequired }: AgentCompo
           <CannedResponsePicker
             variables={variables}
             onPick={(html) => noteEditor.current?.insertHtml(html)}
-            disabled={send.isPending}
+            disabled={sending}
           />
           <HtmlEditor
             label="Nota interna (só a equipe vê)"
             value={noteHtml}
             onChange={setNoteHtml}
             error={emptyError('note')}
-            disabled={send.isPending}
+            disabled={sending}
             handleRef={noteEditor}
             images={noteImages}
           />
-          <AttachmentPicker files={noteFiles} onChange={setNoteFiles} disabled={send.isPending} />
+          <AttachmentPicker files={noteFiles} onChange={setNoteFiles} disabled={sending} />
+          <TagsInput
+            label="Enviar também para (e-mails externos)"
+            description={`Opcional, até ${FORWARD_MAX_RECIPIENTS}. A nota sai por e-mail e a resposta volta para este chamado como nota interna.`}
+            placeholder="fornecedor@empresa.com.br"
+            value={noteTo}
+            onChange={setNoteTo}
+            maxTags={FORWARD_MAX_RECIPIENTS}
+            splitChars={[',', ';', ' ']}
+            acceptValueOnBlur
+            clearable
+            error={noteToError}
+            disabled={sending}
+          />
           <Group justify="flex-end">
-            <Button color="yellow" onClick={() => submit('internal')} loading={send.isPending}>
-              Salvar nota
+            <Button color="yellow" onClick={() => submit('internal')} loading={sending}>
+              {noteTo.length > 0 ? 'Salvar nota e enviar' : 'Salvar nota'}
             </Button>
           </Group>
         </Stack>

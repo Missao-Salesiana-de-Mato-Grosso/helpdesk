@@ -1,6 +1,6 @@
 # Spec T41 — Encaminhar chamado para e-mail externo
 
-> Status: implementada (11/12/2026) · Tarefas: T41 (#78) · Depende de: T14 (outbox), T21 (e-mail de entrada), T32 (imagens no texto) · Revisada em: 11/12/2026
+> Status: implementada (11/12/2026) · Tarefas: T41 (#78, #80) · Depende de: T14 (outbox), T21 (e-mail de entrada), T32 (imagens no texto) · Revisada em: 11/12/2026
 
 ## 1. Objetivo
 
@@ -41,6 +41,8 @@ Discovery e decisões (Q1 a Q8): `msmt-workspace/docs/discovery/helpdesk-encamin
   - evento `forwarded` em `ticket_events` (`data`: `messageId`, `to`, `messageIds` escolhidas);
   - **uma linha na outbox por destinatário**, template `forward` (RN-07).
 - **RN-06** — Encaminhar **não** muda status, responsável, `first_response_at` nem SLA, e **não** avisa o solicitante (Q2) nem o grupo.
+
+- **RN-19** (#80, 11/12/2026) — A aba **Nota interna** tem o campo opcional "Enviar também para (e-mails externos)", com as mesmas regras de destinatário (RN-02). Vazio: nota comum (`POST /tickets/:id/messages`). Preenchido: o botão vira "Salvar nota e enviar" e a nota é gravada como encaminhamento (`POST /tickets/:id/forward`, com o texto, os anexos e as imagens da nota, sem mensagens anteriores). A janela "Encaminhar" continua para quem quer incluir mensagens do chamado.
 
 **E-mail de encaminhamento**
 
