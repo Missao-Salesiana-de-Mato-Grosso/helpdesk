@@ -6,8 +6,7 @@ import { AttachmentPicker } from '../attachments/AttachmentPicker.tsx';
 import { useInlineImages, withInlineImages } from '../attachments/inline-images.ts';
 import { formatDateTime } from '../tickets/format.ts';
 import { useForwardTicket } from '../tickets/queries.ts';
-
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+import { checkRecipients } from './recipients.ts';
 
 /** Primeiras palavras do corpo, para reconhecer a mensagem na lista. */
 function preview(message: TicketMessage): string {
@@ -45,17 +44,8 @@ export function ForwardModal({ ticket, opened, onClose }: ForwardModalProps) {
   };
 
   const submit = () => {
-    const recipients = to.map((email) => email.trim().toLowerCase());
-    const invalid = recipients.find((email) => !EMAIL.test(email));
-    const next = {
-      to:
-        recipients.length === 0
-          ? 'Informe ao menos um e-mail'
-          : invalid
-            ? `E-mail inválido: ${invalid}`
-            : undefined,
-      body: bodyHtml === '' ? 'Escreva a mensagem' : undefined,
-    };
+    const { to: recipients, error } = checkRecipients(to);
+    const next = { to: error, body: bodyHtml === '' ? 'Escreva a mensagem' : undefined };
     setErrors(next);
     if (next.to || next.body) return;
     const upload = images.collect(bodyHtml);
@@ -75,7 +65,7 @@ export function ForwardModal({ ticket, opened, onClose }: ForwardModalProps) {
           reset();
           onClose();
         },
-        onError: (error) => setErrors({ api: error.message }),
+        onError: (failure) => setErrors({ api: failure.message }),
       },
     );
   };
