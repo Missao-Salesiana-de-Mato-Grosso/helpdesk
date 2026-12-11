@@ -1,6 +1,6 @@
 # Spec T41 — Encaminhar chamado para e-mail externo
 
-> Status: pronta · Tarefas: T41 (#78) · Depende de: T14 (outbox), T21 (e-mail de entrada), T32 (imagens no texto) · Revisada em: 11/12/2026
+> Status: implementada (11/12/2026) · Tarefas: T41 (#78) · Depende de: T14 (outbox), T21 (e-mail de entrada), T32 (imagens no texto) · Revisada em: 11/12/2026
 
 ## 1. Objetivo
 
@@ -30,12 +30,12 @@ Discovery e decisões (Q1 a Q8): `msmt-workspace/docs/discovery/helpdesk-encamin
 **Encaminhar**
 
 - **RN-01** — Só **agente, supervisor e admin** encaminham, e só chamados no seu escopo (fora do escopo → 404). Chamado **fechado** não é encaminhado (409 `TICKET_CLOSED`); aberto, pendente e resolvido podem.
-- **RN-02** — De **1 a 5 destinatários** por encaminhamento (Q5), e-mails válidos, sem repetição (comparação sem maiúsculas). São recusados (400 `VALIDATION_ERROR`, com o endereço na mensagem):
+- **RN-02** — De **1 a 5 destinatários** por encaminhamento (Q5), e-mails válidos, sem repetição (comparação sem maiúsculas). São recusados (422 `VALIDATION_ERROR`, com o endereço na mensagem):
   - o e-mail da própria caixa (`MAIL_FROM`) e os e-mails de entrada dos grupos (`groups.inbound_email`), para não criar loop;
   - o e-mail do **solicitante** do chamado (para ele, o caminho é a resposta pública);
   - o e-mail de um usuário **inativo**: a resposta dele seria descartada na entrada (T21 RN-09).
-- **RN-03** — O agente escreve um **texto** (obrigatório, mesmo editor e sanitização das mensagens, com imagens no texto da T32) e escolhe **mensagens do chamado** para irem junto (zero ou mais; precisam ser do próprio chamado, senão 400). Pode anexar **arquivos novos**, com as regras de anexo de sempre.
-- **RN-04** — Vão no e-mail: os arquivos novos, os anexos das mensagens escolhidas e as imagens no texto delas. Se a soma passar de `NOTIFICATIONS_MAX_ATTACHMENT_BYTES`, o encaminhamento é **recusado** (400 `VALIDATION_ERROR`: "Os anexos somam X MB; o limite do e-mail é Y MB.") e nada é gravado (Q8). Diferente das notificações comuns, aqui o e-mail nunca sai só com os nomes.
+- **RN-03** — O agente escreve um **texto** (obrigatório, mesmo editor e sanitização das mensagens, com imagens no texto da T32) e escolhe **mensagens do chamado** para irem junto (zero ou mais; precisam ser do próprio chamado, senão 422). Pode anexar **arquivos novos**, com as regras de anexo de sempre.
+- **RN-04** — Vão no e-mail: os arquivos novos, os anexos das mensagens escolhidas e as imagens no texto delas. Se a soma passar de `NOTIFICATIONS_MAX_ATTACHMENT_BYTES`, o encaminhamento é **recusado** (422 `VALIDATION_ERROR`: "Os anexos somam X MB; o limite do e-mail é Y MB.") e nada é gravado (Q8). Diferente das notificações comuns, aqui o e-mail nunca sai só com os nomes.
 - **RN-05** — O encaminhamento é gravado, na mesma transação, como:
   - **nota interna** do agente (`kind = internal`, `via = portal`) com o texto e os arquivos novos, e com os destinatários em `ticket_messages.forward_to`;
   - evento `forwarded` em `ticket_events` (`data`: `messageId`, `to`, `messageIds` escolhidas);
@@ -61,7 +61,7 @@ Discovery e decisões (Q1 a Q8): `msmt-workspace/docs/discovery/helpdesk-encamin
   - a ref casada pelo `In-Reply-To`/`References` tem `forward = true`; **ou**
   - o remetente consta no `forward_to` de alguma mensagem daquele chamado e **não** é o solicitante.
 
-  Isso vale mesmo que o remetente seja agente (encaminhar para um colega agente não vira resposta pública ao solicitante).
+  A primeira condição vale mesmo que o remetente seja agente (encaminhar para um colega agente não vira resposta pública ao solicitante). A segunda só vale para quem não é agente.
 
 - **RN-12** — Pela **tag `[#n]`** (sem ref conhecida), além do solicitante e dos agentes (T21), o chamado passa a aceitar **quem consta no `forward_to`** daquele chamado. Os outros remetentes com a mesma tag continuam abrindo chamado novo.
 - **RN-13** — A resposta de encaminhamento é gravada como **nota interna** do remetente (`kind = internal`, `via = email`, com `quotedHtml` e anexos como qualquer e-mail), com evento `message_added` e a ref `inbound` com `forward = true`.
@@ -90,8 +90,8 @@ Discovery e decisões (Q1 a Q8): `msmt-workspace/docs/discovery/helpdesk-encamin
 }
 ```
 
-- `200`: `TicketDetail` atualizado (com a nota interna nova).
-- Erros: `400 VALIDATION_ERROR` (RN-02, RN-03, RN-04), `403`, `404`, `409 TICKET_CLOSED`, `409` de versão.
+- `201`: `TicketDetail` atualizado (com a nota interna nova).
+- Erros: `422 VALIDATION_ERROR` (RN-02, RN-03, RN-04), `403`, `404`, `409 TICKET_CLOSED`, `409` de versão.
 
 ### Alterações em respostas existentes
 
@@ -104,7 +104,7 @@ Discovery e decisões (Q1 a Q8): `msmt-workspace/docs/discovery/helpdesk-encamin
 
 Uma migração (`forward_external`):
 
-- `ticket_messages.forward_to text[]` nulo. Preenchido só na nota de encaminhamento, com os endereços em minúsculas.
+- `ticket_messages.forward_to text[]`, padrão vazio. Preenchido só na nota de encaminhamento, com os endereços em minúsculas.
 - `ticket_messages.forward_reply boolean not null default false`. `true` na nota criada por RN-13.
 - `email_message_refs.forward boolean not null default false`.
 - Sem índice novo: a busca por `forward_to` é feita entre as mensagens de **um** chamado (índice `ticket_id, created_at` existente).
@@ -134,11 +134,11 @@ Nenhuma variável nova. Usa `MAIL_FROM`, `NOTIFICATIONS_MAX_ATTACHMENT_BYTES` e 
 
 | CT    | Dado                                                               | Quando                                                                                                  | Então                                                                                                                                                                                             | Cobre                      |
 | ----- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| CT-01 | Chamado `open` no escopo do agente                                 | `POST /forward` com 2 destinatários, texto e 1 mensagem                                                 | 200; nota interna com `forward_to` dos 2; evento `forwarded`; 2 linhas `forward` na outbox; status, responsável e `first_response_at` iguais; nada ao solicitante                                 | RN-01, RN-05, RN-06        |
-| CT-02 | —                                                                  | `to` com 0 ou 6 endereços, ou repetido                                                                  | 400 `VALIDATION_ERROR`                                                                                                                                                                            | RN-02                      |
-| CT-03 | —                                                                  | `to` com a própria caixa, o e-mail de entrada de um grupo, o solicitante ou um usuário inativo          | 400 `VALIDATION_ERROR` com o endereço                                                                                                                                                             | RN-02                      |
-| CT-04 | `messageIds` com mensagem de outro chamado                         | `POST /forward`                                                                                         | 400; nada gravado                                                                                                                                                                                 | RN-03                      |
-| CT-05 | Anexos das mensagens escolhidas + arquivos novos acima do teto     | `POST /forward`                                                                                         | 400 com os tamanhos; nenhuma nota, nenhuma linha na outbox, arquivos novos descartados do storage                                                                                                 | RN-04                      |
+| CT-01 | Chamado `open` no escopo do agente                                 | `POST /forward` com 2 destinatários, texto e 1 mensagem                                                 | 201; nota interna com `forward_to` dos 2; evento `forwarded`; 2 linhas `forward` na outbox; status, responsável e `first_response_at` iguais; nada ao solicitante                                 | RN-01, RN-05, RN-06        |
+| CT-02 | —                                                                  | `to` com 0 ou 6 endereços, ou repetido                                                                  | 422 `VALIDATION_ERROR`                                                                                                                                                                            | RN-02                      |
+| CT-03 | —                                                                  | `to` com a própria caixa, o e-mail de entrada de um grupo, o solicitante ou um usuário inativo          | 422 `VALIDATION_ERROR` com o endereço                                                                                                                                                             | RN-02                      |
+| CT-04 | `messageIds` com mensagem de outro chamado                         | `POST /forward`                                                                                         | 422; nada gravado                                                                                                                                                                                 | RN-03                      |
+| CT-05 | Anexos das mensagens escolhidas + arquivos novos acima do teto     | `POST /forward`                                                                                         | 422 com os tamanhos; nenhuma nota, nenhuma linha na outbox, arquivos novos descartados do storage                                                                                                 | RN-04                      |
 | CT-06 | Chamado fechado                                                    | `POST /forward`                                                                                         | 409 `TICKET_CLOSED`                                                                                                                                                                               | RN-01                      |
 | CT-07 | Linha `forward` na outbox                                          | `processOutbox()`                                                                                       | Assunto `[#n] assunto`; corpo com texto, assinatura, mensagens escolhidas em ordem e rodapé; anexos; sem link do portal; sem `Auto-Submitted`; ref `outbound` com `forward = true`                | RN-07, RN-10               |
 | CT-08 | Encaminhamento já enviado a X e resposta do solicitante no chamado | Novo `forward` a X e novo `reply` ao solicitante saem                                                   | `References` do `forward` só com refs de encaminhamento; `References` do `reply` sem nenhuma ref de encaminhamento                                                                                | RN-09                      |
@@ -150,13 +150,19 @@ Nenhuma variável nova. Usa `MAIL_FROM`, `NOTIFICATIONS_MAX_ATTACHMENT_BYTES` e 
 | CT-14 | `forward` enviado a X; chamado sem responsável                     | Resposta de X                                                                                           | `forward_reply` ao grupo                                                                                                                                                                          | RN-15                      |
 | CT-15 | `forward` enviado a X; chamado fechado                             | Resposta de X                                                                                           | Chamado novo ligado ao anterior                                                                                                                                                                   | RN-16                      |
 | CT-16 | Chamado com nota de encaminhamento e resposta de encaminhamento    | Solicitante faz `GET /tickets/:id`                                                                      | Nenhuma das duas mensagens, nenhum `forwardTo`/`forwardReply`, nenhum evento `forwarded`                                                                                                          | RN-18                      |
-| CT-17 | Matriz de permissões                                               | `POST /tickets/:id/forward` por solicitante, agente fora do escopo, agente, supervisor, admin, pendente | 403, 404, 200, 200, 200, 403                                                                                                                                                                      | RN-01                      |
+| CT-17 | Matriz de permissões                                               | `POST /tickets/:id/forward` por solicitante, agente fora do escopo, agente, supervisor, admin, pendente | 403, 404, 201, 201, 201, 403                                                                                                                                                                      | RN-01                      |
 | CT-18 | Web: tela do agente                                                | Abre "Encaminhar", preenche e envia                                                                     | Modal com destinatários (até 5), texto, mensagens e anexos; erro da API mostrado no modal; nota aparece com "Encaminhado para …"                                                                  | RN-03, §5                  |
 | CT-19 | Web: conversa do agente                                            | Chamado com resposta de encaminhamento                                                                  | Nota interna com a marca "Resposta de encaminhamento"                                                                                                                                             | §5                         |
 
 ## 10. Decisões tomadas na implementação
 
-_(preencher depois da implementação)_
+- **Status HTTP**: a rota responde **201** (padrão do `@Post`, igual a `POST /tickets/:id/messages`) e os erros de validação são **422** `VALIDATION_ERROR`, como no resto da API. A spec dizia 200 e 400.
+- **`forward_to`** é `text[]` com padrão vazio (não nulo): é o padrão do Prisma para listas, e "vazio" significa "não é encaminhamento".
+- **Remetente que recebeu encaminhamento (RN-11, 2ª condição)**: vale só para quem não é agente. Senão, um agente que recebeu um encaminhamento e depois responde por e-mail a uma notificação comum do chamado teria a resposta transformada em nota interna.
+- **Aviso `forward_reply`**: o rodapé diz "Para responder a essa pessoa, use Encaminhar no chamado. Responder a este e-mail grava só uma nota interna." A ref de saída desse aviso também fica com `forward = true` e ele entra no thread da conversa de encaminhamento. Assim, se o agente responder ao aviso por e-mail, a resposta vira nota interna e nunca resposta pública ao solicitante.
+- **Agente na conversa de encaminhamento** (resposta pela ref de encaminhamento): grava a nota interna, mas **não** reabre o chamado `pending`.
+- **Teto de anexos (RN-04)**: a soma considera os arquivos novos, as imagens novas do texto e todos os anexos das mensagens escolhidas. As imagens da assinatura do agente ficam de fora da conta (são pequenas, até 2 × 200 KB, T33).
+- **Os testes e2e** ficam em `apps/api/test/forward.e2e-spec.ts` (CT-01 a CT-16) e na matriz `authorization.e2e-spec.ts` (CT-17). Os `.eml` são montados no próprio teste (helper `eml`), como as variações de cabeçalho da T21, em vez de arquivos em `test/fixtures`.
 
 ## 11. Prompt sugerido para a sessão
 

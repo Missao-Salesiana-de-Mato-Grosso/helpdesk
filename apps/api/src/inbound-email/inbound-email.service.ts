@@ -95,6 +95,9 @@ function attachmentName(filename: string | undefined, contentType: string, index
   return `${type === 'image' ? 'imagem' : 'anexo'}-${index + 1}.${extension}`;
 }
 
+/** Chamado que um e-mail referencia (T21 RN-11). */
+type EmailTarget = NonNullable<Awaited<ReturnType<TicketsService['findEmailTarget']>>>;
+
 /**
  * E-mail de entrada (spec T21): lê a caixa pelo `MailboxSource`, decide o destino de cada e-mail
  * e grava pelos services de tickets. Nunca loga corpo, anexos nem o endereço do remetente.
@@ -308,16 +311,27 @@ export class InboundEmailService {
     }
 
     let ticketNumber = 0;
+    let forward = false;
     const write: EmailWrite = async (tx, ticket) => {
       ticketNumber = ticket.number;
-      await this.recordProcessed(tx, row, ticket.id);
+      await this.recordProcessed(tx, row, ticket.id, forward);
     };
 
     try {
-      const target = await this.resolveTicket(parsed, author);
+      const resolved = await this.resolveTicket(parsed, author, row.fromEmail);
+      const target = resolved?.ticket ?? null;
       if (target && target.status !== 'closed') {
-        const result = await this.tickets.addEmailMessage(author, target.id, body, stored, write);
+        forward = resolved?.forward ?? false;
+        const result = await this.tickets.addEmailMessage(
+          author,
+          target.id,
+          body,
+          stored,
+          write,
+          forward,
+        );
         if (result === 'added') return ticketNumber;
+        forward = false;
       }
       // RN-13: resposta a ticket fechado abre um novo, ligado ao anterior.
       const category = await this.categories.findActiveByName(DEFAULT_CATEGORY_NAME);
@@ -347,42 +361,63 @@ export class InboundEmailService {
   }
 
   /**
-   * RN-11: refs (`In-Reply-To`, depois `References`) → tag `[#n]`, esta só do solicitante ou de
-   * agentes → nenhum (ticket novo).
+   * RN-11: refs (`In-Reply-To`, depois `References`) → tag `[#n]`, esta só do solicitante, de
+   * agentes ou (T41 RN-12) de quem recebeu encaminhamento do chamado → nenhum (ticket novo).
+   *
+   * `forward` (T41 RN-11): é resposta a um encaminhamento — a ref casada é de encaminhamento, ou
+   * o remetente (não agente, não solicitante) recebeu um encaminhamento deste chamado.
    */
-  private async resolveTicket(parsed: ParsedMail, author: EmailAuthor) {
+  private async resolveTicket(
+    parsed: ParsedMail,
+    author: EmailAuthor,
+    fromEmail: string,
+  ): Promise<{ ticket: EmailTarget; forward: boolean } | null> {
+    const roles = author.roles.filter(
+      (role): role is 'admin' | 'supervisor' | 'agente' =>
+        role === 'admin' || role === 'supervisor' || role === 'agente',
+    );
+    const agent = isAgent({ roles });
+    const recipientOf = async (ticket: EmailTarget) =>
+      !agent &&
+      ticket.requesterId !== author.id &&
+      (await this.tickets.isForwardRecipient(ticket.id, fromEmail));
+
     const ids = referencedIds(parsed);
     if (ids.length > 0) {
       const refs = await this.prisma.emailMessageRef.findMany({
         where: { messageId: { in: ids } },
-        select: { messageId: true, ticketId: true },
+        select: { messageId: true, ticketId: true, forward: true },
       });
       for (const id of ids) {
         const ref = refs.find((candidate) => candidate.messageId === id);
         if (ref) {
           const ticket = await this.tickets.findEmailTarget({ id: ref.ticketId });
-          if (ticket) return ticket;
+          if (ticket) return { ticket, forward: ref.forward || (await recipientOf(ticket)) };
         }
       }
     }
     const tag = TAG.exec(parsed.subject ?? '');
     if (!tag) return null;
     const ticket = await this.tickets.findEmailTarget({ number: Number(tag[1]) });
-    const roles = author.roles.filter(
-      (role): role is 'admin' | 'supervisor' | 'agente' =>
-        role === 'admin' || role === 'supervisor' || role === 'agente',
-    );
-    if (ticket && (ticket.requesterId === author.id || isAgent({ roles }))) return ticket;
+    if (!ticket) return null;
+    if (ticket.requesterId === author.id || agent) return { ticket, forward: false };
+    if (await recipientOf(ticket)) return { ticket, forward: true };
     return null;
   }
 
   /** RN-16: o e-mail e a ref do `Message-ID` entram na transação do ticket. */
-  private async recordProcessed(tx: Prisma.TransactionClient, row: InboundRow, ticketId: string) {
+  private async recordProcessed(
+    tx: Prisma.TransactionClient,
+    row: InboundRow,
+    ticketId: string,
+    forward = false,
+  ) {
     await tx.inboundEmail.create({
       data: { ...row, ticketId, status: 'processed', processedAt: new Date() },
     });
     await tx.emailMessageRef.createMany({
-      data: { messageId: row.messageId, ticketId, direction: 'inbound' },
+      // T41 RN-13: a resposta ao encaminhamento fica na conversa de encaminhamento.
+      data: { messageId: row.messageId, ticketId, direction: 'inbound', forward },
       skipDuplicates: true,
     });
   }

@@ -18,10 +18,12 @@ import {
   type BulkUpdateTicketsResponse,
   createMessageSchema,
   createTicketSchema,
+  forwardTicketSchema,
   updateTicketSchema,
   type CreateMessageInput,
   listTicketsQuerySchema,
   type CreateTicketData,
+  type ForwardTicketData,
   type ListTicketsQuery,
   type TicketCounters,
   type TicketDetail,
@@ -107,6 +109,20 @@ export class TicketsController {
     @Req() request: Request,
   ): Promise<TicketDetail> {
     return this.tickets.addMessage(user, id, body, clientIp(request), incomingUpload(files));
+  }
+
+  /** T41: encaminhar o chamado para e-mails externos. */
+  @Post(':id/forward')
+  @Roles('agente', 'supervisor', 'admin')
+  @AcceptsAttachments()
+  forward(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id') id: string,
+    @Body(new JsonOrMultipartPipe(forwardTicketSchema)) body: ForwardTicketData,
+    @UploadedFiles() files: UploadedFields,
+    @Req() request: Request,
+  ): Promise<TicketDetail> {
+    return this.tickets.forward(user, id, body, clientIp(request), incomingUpload(files));
   }
 }
 

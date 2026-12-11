@@ -92,6 +92,8 @@ export function toTicketDetail(
       },
       attachments: message.attachments,
       createdAt: message.createdAt.toISOString(),
+      // T41 RN-18: só para agentes.
+      ...(agentView ? { forwardTo: message.forwardTo, forwardReply: message.forwardReply } : {}),
     })),
     events: row.events.map((event) => ({
       id: event.id.toString(),

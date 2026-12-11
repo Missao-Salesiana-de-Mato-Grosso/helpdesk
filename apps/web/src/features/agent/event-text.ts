@@ -28,6 +28,9 @@ export function eventText(event: TicketEvent, refs: Record<string, string>): str
         : 'abriu o chamado';
     case 'status_changed':
       if (event.data.reason === 'requester_reply') return 'reabriu o chamado ao responder';
+      if (event.data.reason === 'forward_reply') {
+        return 'reabriu o chamado ao responder ao encaminhamento';
+      }
       if (event.data.reason === 'auto_close') {
         return 'fechou o chamado automaticamente (resolvido, sem resposta do solicitante)';
       }
@@ -60,6 +63,10 @@ export function eventText(event: TicketEvent, refs: Record<string, string>): str
       return typeof event.data.freshdeskId === 'number'
         ? `importou do Freshdesk (chamado #${event.data.freshdeskId} de lá)`
         : 'importou o chamado';
+    case 'forwarded': {
+      const recipients = Array.isArray(event.data.to) ? event.data.to.join(', ') : '';
+      return recipients ? `encaminhou para ${recipients}` : 'encaminhou o chamado';
+    }
     case 'message_added':
       return event.data.kind === 'internal' ? 'adicionou uma nota interna' : 'respondeu';
     default:

@@ -108,6 +108,21 @@ export class GroupsService {
     return null;
   }
 
+  /**
+   * T41 RN-02: os endereços (em minúsculas) que são caixa de entrada de algum grupo, ativo ou não.
+   * Encaminhar para eles criaria um loop.
+   */
+  async inboundEmailsAmong(addresses: readonly string[]): Promise<string[]> {
+    if (addresses.length === 0) return [];
+    const groups = await this.prisma.group.findMany({
+      where: { inboundEmail: { in: [...addresses] } },
+      select: { inboundEmail: true },
+    });
+    return groups.flatMap((group) =>
+      group.inboundEmail ? [group.inboundEmail.toLowerCase()] : [],
+    );
+  }
+
   /** Para quem vai o aviso ao grupo (T14): o e-mail do grupo, se houver, e os agentes ativos. */
   async notificationTarget(
     groupId: string,

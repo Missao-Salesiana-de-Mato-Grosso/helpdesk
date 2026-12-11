@@ -218,6 +218,31 @@ export const createMessageSchema = z
 
 export type CreateMessageInput = z.infer<typeof createMessageSchema>;
 
+/** T41 RN-02: destinatários por encaminhamento. */
+export const FORWARD_MAX_RECIPIENTS = 5;
+
+/** `POST /api/tickets/:id/forward` (spec T41). */
+export const forwardTicketSchema = z
+  .object({
+    to: z
+      .array(z.string().trim().toLowerCase().pipe(z.email('E-mail inválido').max(254)))
+      .min(1, 'Informe ao menos um destinatário')
+      .max(FORWARD_MAX_RECIPIENTS, `Encaminhe para no máximo ${FORWARD_MAX_RECIPIENTS} e-mails`)
+      .refine((emails) => new Set(emails).size === emails.length, 'Destinatário repetido'),
+    bodyHtml,
+    inlineImages: inlineImagesSchema.optional(),
+    messageIds: z
+      .array(z.uuid())
+      .max(200)
+      .refine((ids) => new Set(ids).size === ids.length, 'Mensagem repetida')
+      .default([]),
+    version: z.number().int().min(1).optional(),
+  })
+  .strict();
+
+export type ForwardTicketInput = z.input<typeof forwardTicketSchema>;
+export type ForwardTicketData = z.output<typeof forwardTicketSchema>;
+
 // ── Respostas ─────────────────────────────────────────────────────────────────
 
 export interface TicketPerson {
@@ -291,6 +316,10 @@ export interface TicketMessage {
   author: TicketPerson & { isAgent: boolean };
   attachments: TicketAttachment[];
   createdAt: string;
+  /** T41: destinatários do encaminhamento (só na nota que encaminhou; só para agentes). */
+  forwardTo?: string[];
+  /** T41: nota que veio da resposta a um encaminhamento (só para agentes). */
+  forwardReply?: boolean;
 }
 
 export interface TicketEvent {

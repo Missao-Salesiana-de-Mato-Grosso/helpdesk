@@ -71,11 +71,21 @@ function MessageCard({ message }: { message: TicketMessage }) {
               Nota interna
             </Badge>
           )}
+          {message.forwardReply && (
+            <Badge size="sm" color="grape" variant="light">
+              Resposta de encaminhamento
+            </Badge>
+          )}
         </Group>
         <Text size="sm" c="dimmed">
           {formatDateTime(message.createdAt)}
         </Text>
       </Group>
+      {message.forwardTo && message.forwardTo.length > 0 && (
+        <Text size="sm" c="dimmed" mb="xs">
+          Encaminhado para {message.forwardTo.join(', ')}
+        </Text>
+      )}
       <MessageHtml html={message.bodyHtml} />
       {/* T32 RN-12: as imagens do texto já aparecem no corpo. */}
       <AttachmentList attachments={message.attachments.filter((a) => !a.inline)} />
